@@ -1,10 +1,11 @@
-# # Achdou–Han–Lasry–Lions–Moll: consumption–saving with diffusion income
+# # Consumption–saving with diffusion income (Achdou et al., 2022)
 #
-# This is the diffusive-income version of the Achdou–Han–Lasry–Lions–Moll (2022) consumption–
-# saving problem, the standard building block of continuous-time heterogeneous-agent (HACT)
-# models. A household earns stochastic labor income ``y``, saves in a single riskless asset
-# ``a`` at rate ``r``, and cannot borrow past a limit ``a \ge a_{\min}``. Income mean-reverts as
-# a diffusion, and the value function ``v(y, a)`` solves the Hamilton–Jacobi–Bellman equation
+# This is the consumption–saving problem of Achdou et al. (2022), the standard building
+# block of heterogeneous-agent models in continuous time, with an income that follows a
+# diffusion. A household earns stochastic labor income ``y``, saves in a riskless asset
+# ``a`` at rate ``r``, and cannot borrow past a limit ``a \ge a_{\min}``. Income is
+# mean-reverting, and the value function ``v(y, a)`` solves the Hamilton–Jacobi–Bellman
+# equation
 #
 # ```math
 # \rho\, v = \max_{c}\; \frac{c^{1-\gamma}}{1-\gamma}
@@ -13,8 +14,8 @@
 #   + \tfrac12 \sigma_y^2\, \partial_{yy} v,
 # ```
 #
-# with first-order condition ``c = (\partial_a v)^{-1/\gamma}`` and the borrowing constraint
-# ``a \ge a_{\min}`` enforced as a state constraint (saving cannot be negative at the limit).
+# with first-order condition ``c = (\partial_a v)^{-1/\gamma}``. The borrowing constraint
+# ``a \ge a_{\min}`` is a state constraint: saving cannot be negative at the limit.
 
 # ## Defining the model
 #
@@ -39,9 +40,9 @@ m = AchdouHanLasryLionsMollModel_Diffusion()
 
 # ## Defining the grid
 #
-# We define the grid, a `NamedTuple` keyed by the state variables ``y`` and ``a``. Income spans
-# the bulk of its ergodic (normal) distribution; assets run from the borrowing limit ``a_{\min}``
-# up to ``a_{\max}``.
+# We define the grid, a `NamedTuple` keyed by the state variables ``y`` and ``a``. Income
+# spans most of its stationary (normal) distribution, and assets run from the borrowing
+# limit ``a_{\min}`` to ``a_{\max}``.
 
 distribution = Normal(m.ybar, m.σy / sqrt(2 * m.κy))
 stategrid = (; y = range(quantile(distribution, 0.001), quantile(distribution, 0.999), length = 10),
@@ -50,24 +51,24 @@ stategrid = (; y = range(quantile(distribution, 0.001), quantile(distribution, 0
 
 # ## Defining an initial guess
 #
-# We define the initial guess, a `NamedTuple` keyed by the unknown ``v`` — one value per grid
-# point, here the value of consuming the annuity value of total wealth ``a + y/r`` forever. These
-# names (and the finite differences of ``v``, such as `va_up`) are what reappear in the equation
-# below.
+# We define the initial guess, a `NamedTuple` keyed by the unknown ``v``, with one value per
+# grid point. We use the value function of a household whose income is constant and who can
+# borrow against it. The PDE function below refers to ``v`` and its finite differences by
+# these names (for instance, `va_up`).
 
 guess = (; v = [(m.ρ / m.γ + (1 - 1 / m.γ) * m.r)^(-m.γ) * (a + y / m.r)^(1 - m.γ) / (1 - m.γ) for y in stategrid[:y], a in stategrid[:a]])
 
 # ## Defining the PDE
 #
-# We now write the function encoding the HJB equation. Following the package convention, it
-# takes the current `state` (a grid point) and `u` (each unknown together with its
-# finite-difference derivatives there) and returns the time derivative of each unknown.
+# We now write the equation as a function. It takes the current grid point `state` and the
+# bundle `u` (each unknown and its finite-difference derivatives at that point), and it
+# returns the time derivative of each unknown.
 #
-# Income drift is exogenous, so its derivative is upwinded on the sign of ``\mu_y``. The asset
-# drift ``\mu_a = y + r a - c`` is endogenous: we try the forward derivative, fall back to the
-# backward one, and — when both fail or the borrowing constraint binds — set ``\mu_a = 0`` and
-# consume out of income and interest. We save the resulting saving rate ``\mu_a`` and consumption
-# ``c`` on the grid.
+# The drift of income is exogenous, so its derivative is upwinded on the sign of ``\mu_y``.
+# The drift of assets ``\mu_a = y + r a - c`` is endogenous. We try the forward derivative,
+# then the backward one. If neither is consistent with its own drift, or if the borrowing
+# constraint binds, we set ``\mu_a = 0`` and the household consumes its income and interest.
+# We save the drift ``\mu_a`` and consumption ``c`` on the grid.
 
 function (m::AchdouHanLasryLionsMollModel_Diffusion)(state::NamedTuple, u::NamedTuple)
     (; κy, σy, ybar, r, ρ, γ, amin) = m
@@ -134,10 +135,12 @@ end
 hline!(p2, [0.0]; color = :gray, linestyle = :dash, label = "")
 plot(p1, p2; layout = (1, 2), size = (800, 300))
 
-# Consumption rises with both assets and income (left). Saving (right) tells the story of the
-# borrowing constraint: at the limit ``a = a_{\min}`` a low-income household would like to borrow
-# but cannot, so its saving is pinned at zero and it consumes all of its income and interest.
-# Because households are impatient relative to the interest rate (``\rho > r``), saving turns
-# negative at high wealth — every income level has a finite target above which it runs its assets
-# down — which is exactly what keeps the stationary wealth distribution from spreading without
-# bound.
+# Consumption rises with both assets and income (left). The drift of assets (right) shows
+# the effect of the borrowing constraint: at the limit ``a = a_{\min}``, a low-income
+# household would like to borrow but cannot, so its saving is zero and it consumes all of
+# its income and interest.
+#
+# Saving turns negative at high wealth because households are impatient relative to the
+# interest rate (``\rho > r``). At every income level, there is therefore a finite level of
+# assets above which the household dissaves, which keeps the stationary wealth distribution
+# bounded.

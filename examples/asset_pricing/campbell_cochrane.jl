@@ -1,16 +1,17 @@
 # # Campbell–Cochrane (1999): habit formation
 #
-# Campbell and Cochrane explain the equity premium with an external habit. The single state
-# is the log surplus consumption ratio ``s = \log\frac{C-X}{C}`` — how far consumption sits
-# above the habit ``X`` — which mean-reverts around ``\bar s``. The price–consumption ratio
-# ``p(s)`` solves a linear second-order ODE (a special case of the HJB machinery):
+# Campbell and Cochrane (1999) explain the equity premium with an external habit. The single
+# state is the log surplus consumption ratio ``s = \log\frac{C-X}{C}``, which measures how
+# far consumption ``C`` is above the habit ``X``, and which reverts to ``\bar s``. The
+# price–consumption ratio ``p(s)`` solves a linear second-order ODE:
 #
 # ```math
 # 0 = 1 + \bigl(\mu + \tfrac12\sigma^2 + \mu_p(s) + \sigma_p(s)\,\sigma - r(s) - \kappa(s)\,(\sigma+\sigma_p(s))\bigr)\, p(s),
 # ```
 #
-# where ``\mu`` is mean log consumption growth, and the drift ``\mu_p``, volatility ``\sigma_p``,
-# price of risk ``\kappa``, and riskless rate ``r`` are all functions of ``s`` through the habit.
+# where ``\mu`` is mean log consumption growth. The drift ``\mu_p`` and volatility
+# ``\sigma_p`` of the price–consumption ratio, the price of risk ``\kappa``, and the
+# riskless rate ``r`` all depend on ``s``.
 
 # ## Defining the model
 #
@@ -19,6 +20,8 @@
 using EconPDEs, Plots
 
 Base.@kwdef struct CampbellCochraneModel
+    ## Annual values in Table 1 of Campbell and Cochrane (1999). The persistence 0.87 and the
+    ## discount factor 0.89 become the continuous-time rates κs ≈ -log(0.87) and ρ ≈ -log(0.89)
     μ::Float64 = 0.0189    # mean log consumption growth
     σ::Float64 = 0.015     # volatility of consumption growth
     γ::Float64 = 2.0       # utility curvature (relative risk aversion)
@@ -33,9 +36,9 @@ m = CampbellCochraneModel()
 
 # ## Defining the grid
 #
-# We define the grid, a `NamedTuple` whose key is the state variable (`s`, the log surplus
-# consumption ratio). The grid concentrates points near the upper bound ``s_{\max}``,
-# where the surplus ratio is highest, and stretches far into the left tail.
+# We define the grid, a `NamedTuple` keyed by the log surplus consumption ratio ``s``. The
+# grid has more points near the upper bound ``s_{\max}``, and extends far into the left
+# tail.
 
 function initialize_stategrid(m::CampbellCochraneModel; sn = 1000)
     (; σ, γ, κs, b) = m
@@ -51,17 +54,17 @@ stategrid = initialize_stategrid(m)
 
 # ## Defining an initial guess
 #
-# We define the initial guess, a `NamedTuple` whose key is the unknown function (`p`, the
-# price–consumption ratio). These names (and the finite differences of ``p``, such as `ps_up`)
-# are what reappear in the equation below.
+# We define the initial guess, a `NamedTuple` keyed by the price–consumption ratio ``p``,
+# with one value per grid point. The PDE function below refers to ``p`` and its finite
+# differences by these names (for instance, `ps_up`).
 
 guess = (; p = ones(length(stategrid[:s])))
 
 # ## Defining the PDE
 #
-# We now write the function encoding the HJB equation. Following the package convention, it
-# takes the current `state` (a grid point) and `u` (each unknown together with its
-# finite-difference derivatives there) and returns the time derivative of each unknown.
+# We now write the equation as a function. It takes the current grid point `state` and the
+# bundle `u` (each unknown and its finite-difference derivatives at that point), and it
+# returns the time derivative of each unknown.
 
 function (m::CampbellCochraneModel)(state::NamedTuple, u::NamedTuple)
     (; μ, σ, γ, ρ, κs, b) = m
@@ -91,9 +94,9 @@ result = pdesolve(m, stategrid, guess)
 
 # ## The solution
 #
-# Plotted against the surplus consumption ratio ``S = e^s``, the price–consumption ratio rises
-# steeply in good times: as consumption pulls away from the habit, effective risk aversion
-# falls, discount rates drop, and valuations climb.
+# The price–consumption ratio rises steeply with the surplus consumption ratio ``S = e^s``.
+# In good times, consumption is far above the habit, so effective risk aversion and discount
+# rates are low, and valuations are high.
 
 Sbar = m.σ * sqrt(m.γ / (m.κs - m.b / m.γ))
 sbar = log(Sbar)

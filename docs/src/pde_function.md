@@ -1,34 +1,31 @@
 # Writing the PDE function
 
-The PDE function is where the model lives: it encodes the equation at one grid point, and
-`pdesolve` assembles it into a global nonlinear system. This page is the reference for
-writing it. Everything in `EconPDEs.jl` is keyed by names: the names of the state
-variables and the names of the unknown functions. You choose them once, in the grid and
-the guess, and they determine the field names of `u`, the required return names, and the
-keys of the result. [Getting started](getting_started.md) shows these conventions in
-action on a first model.
+The PDE function encodes the equation at one grid point, and `pdesolve` assembles these
+equations into one nonlinear system. This page is the reference for writing it;
+[Getting started](getting_started.md) shows the same conventions on a first model.
+
+Everything in `EconPDEs.jl` is keyed by names. You choose the names of the state variables
+and of the unknown functions once, in the grid and the guess. They determine the fields of
+`u`, the names of the returned derivatives, and the keys of the result.
 
 ## Grids and guesses
 
-The state grid is a `NamedTuple` mapping each state variable to a strictly increasing
-`AbstractVector`; the guess is a `NamedTuple` mapping each unknown function to an array of
-starting values with the same shape as the grid:
+The state grid is a `NamedTuple` that maps each state variable to a strictly increasing
+`AbstractVector`. The guess is a `NamedTuple` that maps each unknown function to an array of
+starting values, with the same shape as the grid:
 
 ```julia
 stategrid = (; y = range(0.5, 1.5, length = 10), a = range(0.0, 100.0, length = 500))
 guess = (; v = [initial_value(y, a) for y in stategrid[:y], a in stategrid[:a]])
 ```
 
-Grid entries can be different vector containers and element types: for example, one
-dimension can be a `range` and another can be a `Vector`.
+The vectors of the grid can have different types: for example, one can be a `range` and
+another a `Vector`. With `N` state variables, each guess is an `N`-dimensional array, and so
+is each solved unknown.
 
 Use the `(; name = value)` form; an `OrderedDict` is also accepted. A plain `Dict` is
-rejected, because its iteration order is arbitrary and the order of names determines how
-the solution arrays are laid out (the first state is the first array dimension, and so
-on).
-
-With `N` state variables, each guess array has the same `N`-dimensional shape as the
-state grid, and so do the solved unknowns.
+rejected because its order is arbitrary, whereas the order of the names determines the
+layout of the solution (the first state is the first dimension of the arrays, and so on).
 
 ## The function signature
 
@@ -38,17 +35,18 @@ The PDE function must have the form
 pde(state::NamedTuple, u::NamedTuple) -> NamedTuple
 ```
 
-(or `pde(state, u, t)` for a time-dependent equation, see
-[Time-dependent problems](time_dependent.md)). `state` gives the current
-grid point, one entry per state variable. `u` is the local finite-difference bundle: the
-value of each unknown and all the derivative stencils the equation may need at that point.
-The model then selects the economically correct stencil, usually by the sign of a drift
-(see [Upwinding](#Upwinding)).
+or `pde(state, u, t)` for a time-dependent equation (see
+[Time-dependent problems](time_dependent.md)). The argument `state` gives the current grid
+point, with one entry per state variable. The argument `u` gives the value of each unknown
+at that point and all the finite-difference derivatives the equation may need. The function
+chooses which of these derivatives to use, usually by the sign of a drift (see
+[Upwinding](#Upwinding)).
 
 ## Derivative naming
 
-Field names concatenate the unknown name, the state name or names, and an optional
-direction suffix. If the unknown is `v` and the states are `k` and `l`, then `u` contains:
+The field names of `u` concatenate the name of the unknown, the names of the states, and a
+direction where one is needed. If the unknown is `v` and the states are `k` and `l`, then
+`u` contains:
 
 | Field | Meaning |
 |---|---|
@@ -58,58 +56,54 @@ direction suffix. If the unknown is `v` and the states are `k` and `l`, then `u`
 | `vkk`, `vll` | own second derivatives (central) |
 | `vkl_up`, `vkl_down` | directional cross derivatives, for positive and negative cross-diffusion terms |
 
-Note there is *no* plain `vk`: the package never chooses a first-derivative direction for
-you. Cross-derivative names use the states in grid order (`vkl_up`, not `vlk_up`).
+There is *no* plain `vk`, because the package never chooses the direction of a first
+derivative for you. Cross derivatives use the states in the order of the grid (`vkl_up`, not
+`vlk_up`).
 
-With several unknowns, the same rule applies to each one: unknowns `v` and `w` on states
-`k` and `l` give fields such as `v`, `vk_up`, `vkl_up`, `w`, `wk_up`, and `wkl_up`. The argument
-name `u` is only a convention; the fields are what matter.
+With several unknowns, the same rule applies to each one: unknowns `v` and `w` on states `k`
+and `l` give fields such as `v`, `vk_up`, `vkl_up`, `w`, `wk_up`, and `wkl_up`.
 
-The examples typically unpack the fields they need at the top of the function with Julia's
-`NamedTuple` destructuring syntax:
+The examples typically unpack the fields they need at the top of the function:
 
 ```julia
 (; v, vk_up, vk_down, vkk) = u
 ```
 
-which is shorthand for `v = u.v; vk_up = u.vk_up; …`. The same syntax unpacks the current
-grid point (`(; k, l) = state`) and, when the model is a struct, its parameters
-(`(; ρ, γ) = m`). Writing `u.vk_up` directly, as in
-[Getting started](getting_started.md), is equivalent.
+This syntax is shorthand for `v = u.v; vk_up = u.vk_up; …`. It also unpacks the current grid
+point (`(; k, l) = state`) and, when the model is a struct, its parameters (`(; ρ, γ) = m`).
+Writing `u.vk_up` directly, as in [Getting started](getting_started.md), is equivalent.
 
-Because names are formed by concatenation, some combinations are ambiguous — states
-`(k, a)` with unknowns `(v, vk)` would both generate a field `vka_up`. `pdesolve` checks
-for this upfront and throws an error asking you to rename.
+Because names are formed by concatenation, some combinations are ambiguous: states `(k, a)`
+with unknowns `(v, vk)` would both generate a field `vka_up`. In this case, `pdesolve`
+throws an error asking you to rename.
 
-This naming step is the one piece of magic in the package, so it is worth knowing what
-happens behind it. Before solving, `pdesolve` reads the state names off the grid and the
-unknown names off the guess, and generates a function specialized to those names that, at
-every grid point, fills each field in the table with the corresponding finite-difference
-stencil — one-sided differences from the neighboring grid points for `_up`/`_down`,
-central differences for the second derivatives, ghost-node values at the boundaries (see
-[Boundary conditions](boundary_conditions.md)). By the time your equation runs, `u` is an
-ordinary `NamedTuple` of numbers: every derivative the equation might ask for has already
-been computed, and the function simply picks which ones to use.
+The derivatives are computed before your function runs. `pdesolve` reads the names of the
+states and of the unknowns, and generates a function that fills `u` at every grid point:
+one-sided differences for `_up` and `_down`, central differences for second derivatives, and
+values just outside the grid at the boundaries (see
+[Boundary conditions](boundary_conditions.md)). Your function receives `u` as an ordinary
+`NamedTuple` of numbers and picks the ones it needs.
 
 ## The return value: one time derivative per unknown
 
-The PDE function must return one *time derivative* per unknown, named
-`Symbol(unknown, :t)` — e.g. `(; vt)` for one unknown, `(; pAt, pBt)` for two. Write the
-stationary equation as `0 = RHS - ρ v` and return `vt = -(RHS - ρ v)`:
+The PDE function must return one *time derivative* per unknown, named `Symbol(unknown, :t)`:
+`(; vt)` for one unknown, `(; pAt, pBt)` for two. Write the stationary equation as
+`0 = RHS - ρ v` and return `vt = -(RHS - ρ v)`:
 
 ```julia
 vt = -(c^(1 - γ) / (1 - γ) + μk * vk - ρ * u.v)
 return (; vt)
 ```
 
-The minus sign is the package's core convention. `pdesolve` finds the stationary solution
-by integrating the *time-dependent* equation ``\partial_t v = \text{vt}`` (a false
-transient) until it stops moving, and it is the backward-in-time HJB — with exactly this
-sign — whose transient is stable and converges to the stationary solution. If the sign is
-flipped, the iteration diverges — `pdesolve` recognizes the typical signature (a residual
-Jacobian whose diagonal is negative at every grid point) and warns on the first iteration.
-The same convention is what lets a single PDE function serve both stationary solves and
-genuinely [time-dependent problems](time_dependent.md).
+The minus sign is the core convention of the package. `pdesolve` finds the stationary
+solution by solving the *time-dependent* equation ``\partial_t v = \text{vt}`` backward in
+time until the solution stops changing (a *false transient*), and this iteration is stable
+only with this sign. If the sign is flipped, the iteration diverges. `pdesolve` detects this
+error, because the diagonal of the residual Jacobian is then negative at every grid point,
+and warns on the first iteration.
+
+The same convention lets a single PDE function serve both stationary and
+[time-dependent problems](time_dependent.md).
 
 ## Saving intermediate outputs
 
@@ -120,18 +114,18 @@ return a second `NamedTuple`:
 return (; vt), (; c, μa, r)
 ```
 
-Each object in the second `NamedTuple` is evaluated at every grid point and stored as an
-array with the same shape as the grid, available in `result.saved`.
+Each object in the second `NamedTuple` is evaluated at every grid point and stored in
+`result.saved`, as an array with the same shape as the grid.
 
 ## The result
 
-`pdesolve` returns an [`EconPDEResult`](api.md) with three fields:
+`pdesolve` returns an [`EconPDEResult`](api.md) with these fields:
 
 - `solution`: the solved unknowns, a `NamedTuple` of arrays (`result.solution.v`);
-- `residual_norm`: the largest residual (in absolute value) at the solution — check it is
-  small before using the output;
-- `saved`: the saved objects, together with the solved unknowns for convenience, or an
-  empty `NamedTuple` if the PDE saves nothing.
+- `converged`: whether the residual norm is below the tolerance;
+- `residual_norm`: the largest residual (in absolute value) at the solution;
+- `saved`: the saved objects, together with the solved unknowns for convenience, or an empty
+  `NamedTuple` if the PDE saves nothing.
 
 For a time-dependent problem each array gains a trailing time dimension
 (`result.solution.v[.., i]` is the solution at time `τs[i]`), and `residual_norm` is a
@@ -140,38 +134,37 @@ given).
 
 ## Upwinding
 
-`u` gives you two first derivatives per unknown and state — `vk_up` (forward) and
-`vk_down` (backward) — and never chooses between them. This section explains why, and gives
-the three patterns that cover essentially every model.
+For each unknown and each state, `u` gives a forward first derivative (`vk_up`) and a
+backward one (`vk_down`). This section explains how to choose between them, and gives three
+patterns that cover almost every model.
 
 ### Why upwind at all
 
-A finite-difference scheme for an HJB converges to the correct (viscosity) solution when it
-is *monotone* (Barles–Souganidis): loosely, the value at a grid point must be a weighted
-average of its neighbors with nonnegative weights, so the discrete solution inherits the
-maximum principle of the continuous equation. For the first-derivative (drift) term, this
-requires taking the derivative *in the direction the state moves*:
+A finite-difference scheme for an HJB equation converges to the correct (viscosity) solution
+when it is *monotone*
+([Barles and Souganidis, 1991](https://doi.org/10.3233/ASY-1991-4305)). Loosely, the value
+at a grid point must be a weighted average of the values at its neighbors, with nonnegative
+weights. For the drift term, this requires taking the derivative *in the direction in which
+the state moves*:
 
-- drift ``\mu > 0`` → use the forward difference (`_up`);
-- drift ``\mu < 0`` → use the backward difference (`_down`).
+- if the drift ``\mu`` is positive, use the forward difference (`_up`);
+- if the drift ``\mu`` is negative, use the backward difference (`_down`).
 
-Choosing the wrong direction puts a negative weight on a neighbor. The practical symptom is
-not subtle: oscillating iterates, a residual that stalls, or a pseudo-time step that
-collapses (see [Solver and troubleshooting](solver.md)). Central
-differences for the *second* derivative are always fine (their weights are automatically
-positive), which is why `vkk` comes in only one flavor.
+The wrong direction can put a negative weight on a neighbor. The iterates then oscillate,
+the residual stalls, or the time step collapses (see
+[Solver and troubleshooting](solver.md)). There is only one second derivative `vkk`, because
+the weights of a central second difference are always positive.
 
-Monotonicity also has a probabilistic reading: a monotone scheme is exactly one whose
-discretized operator is a valid Markov generator, with non-negative jump rates to
-neighboring grid points. That is the condition under which
+Monotonicity also has a probabilistic meaning: the weights of a monotone scheme are the jump
+rates of a Markov chain on the grid.
 [InfinitesimalGenerators.jl](https://matthieugomez.github.io/InfinitesimalGenerators.jl/dev/processes/)
-turns the same discretization into a Markov chain — and why an upwinded solution hands off
-exactly to its [distributions and expectations](infinitesimal_generators.md).
+builds this chain, so its [distributions and expectations](infinitesimal_generators.md) are
+consistent with the solution.
 
 ### Pattern 1: exogenous drift
 
-When the drift of a state does not depend on the derivative you are choosing, upwinding is
-one line. For example, income mean-reverting at rate ``\mu_y = \kappa(\bar y - y)``:
+Upwinding takes one line when the drift does not depend on the solution. For example, for an
+income process with drift ``\mu_y = \kappa(\bar y - y)``:
 
 ```julia
 μy = κ * (ybar - y)
@@ -180,18 +173,19 @@ vy = (μy >= 0) ? u.vy_up : u.vy_down
 
 ### Pattern 2: endogenous drift (consumption-saving)
 
-In a consumption-saving problem the asset drift ``\mu_a = y + ra - c`` depends on
-consumption, which comes from the first-order condition ``c = (\partial_a v)^{-1/\gamma}``
-— which depends on the derivative you are choosing. The standard resolution tries each
-direction and keeps the one consistent with itself:
+In a consumption–saving problem, the drift of assets ``\mu_a = y + ra - c`` depends on
+consumption. Consumption comes from the first-order condition
+``c = (\partial_a v)^{-1/\gamma}``, so it depends on the derivative you are choosing. The
+standard solution is to try each direction and to keep the one consistent with its own
+drift:
 
-1. compute `c` from `va_up`; if the implied drift is positive, forward was the right
-   direction — keep it;
-2. otherwise compute `c` from `va_down`; if the implied drift is negative, backward was
-   right — keep it;
-3. otherwise (the two candidates straddle zero, or the borrowing constraint binds at the
-   bottom of the grid), the state does not move: set ``\mu_a = 0``, i.e. consume exactly
-   ``c = y + ra``, and read the marginal value off the FOC, ``v_a = c^{-\gamma}``.
+1. Compute `c` from `va_up`. If the implied drift is positive, keep the forward difference.
+2. Otherwise, compute `c` from `va_down`. If the implied drift is negative, keep the
+   backward difference.
+3. Otherwise, the state does not move. Set ``\mu_a = 0``, so that the household consumes
+   ``c = y + ra``, and obtain the marginal value from the first-order condition,
+   ``v_a = c^{-\gamma}``. This case also applies when the borrowing constraint binds at the
+   bottom of the grid.
 
 ```julia
 c_up = va_up > 0 ? min(va_up^(-1 / γ), cmax) : cmax
@@ -210,27 +204,26 @@ else
 end
 ```
 
-Two remarks on the guards:
+The code contains two guards:
 
-- `cmax` caps consumption when the marginal value is nonpositive. Newton iterates can
-  visit economically meaningless regions (negative `va`) on the way to the solution; the
-  cap keeps the FOC well-defined there without affecting the converged answer.
-- Case 3 with `a == amin` is precisely how a **borrowing constraint** is imposed: the
-  household would like to dissave past the limit, but the constraint pins ``\mu_a = 0``.
-  No separate boundary condition is needed — see
-  [Boundary conditions](boundary_conditions.md).
+- `cmax` caps consumption when the marginal value is nonpositive. Newton iterates can take
+  such values on the way to the solution. The cap keeps the first-order condition well
+  defined there, and it does not affect the solution.
+- The condition `a > amin` imposes the **borrowing constraint**. At the limit, a household
+  that would like to dissave has a drift of zero (case 3), so no separate boundary condition
+  is needed (see [Boundary conditions](boundary_conditions.md)).
 
-The [consumption-saving examples](examples/consumption_saving/consumption_saving_diffusion_income.md)
-use exactly this block.
+The
+[consumption–saving examples](examples/consumption_saving/consumption_saving_diffusion_income.md)
+use this block.
 
 ### Pattern 3: general equilibrium (recompute the direction)
 
-In general-equilibrium models the drift of the state is pinned down by equilibrium objects
-— prices, volatilities — that themselves depend on the derivatives being solved for. The
-logic is the same as Pattern 2, but the derivative now enters through a whole block of
-equilibrium computations rather than a single first-order condition, so switching direction
-means redoing the block. The pattern: compute everything with `_up` derivatives; if the
-resulting drift is negative, recompute once with `_down`:
+In general-equilibrium models, the drift of the state depends on prices and volatilities,
+which themselves depend on the derivatives of the unknowns. The logic is the same as in
+Pattern 2, but switching direction now means recomputing the whole block of equilibrium
+objects. Compute everything with the `_up` derivatives first; if the resulting drift is
+negative, recompute once with the `_down` derivatives:
 
 ```julia
 pAx, pBx = u.pAx_up, u.pBx_up
@@ -244,15 +237,14 @@ if (iter == 0) && (μx <= 0)
 end
 ```
 
-See [Gârleanu-Panageas](examples/asset_pricing/garleanu_panageas.md) for this pattern in
-context.
+See [Gârleanu–Panageas](examples/asset_pricing/garleanu_panageas.md) for an example.
 
 ### Cross derivatives
 
-With two or more states and a nonzero *cross*-diffusion term (correlated shocks), the same
-monotonicity logic applies to the cross derivative. `u` exposes two directional versions,
-`vkl_up` / `vkl_down`. Choose by the sign of whatever multiplies the cross derivative — the
-instantaneous covariance of the two states:
+With two or more states and correlated shocks, the same logic applies to the cross
+derivative. `u` gives two versions, `vkl_up` and `vkl_down`. Choose between them by the sign
+of the term that multiplies the cross derivative, which is the instantaneous covariance of
+the two states:
 
 ```julia
 vkl = (σk * σl >= 0) ? u.vkl_up : u.vkl_down
@@ -260,8 +252,7 @@ vkl = (σk * σl >= 0) ? u.vkl_up : u.vkl_down
 
 ### Checking your upwinding
 
-Upwinding on the sign of the raw drift is a shortcut that is guaranteed to produce a
-monotone scheme only for terms that are linear in the derivative. As an opt-in diagnostic,
-`pdesolve(...; check_monotonicity = true)` inspects the fully assembled scheme and warns
-about neighbor weights with the wrong sign — see
-[the monotonicity diagnostic](solver.md#The-monotonicity-diagnostic).
+Choosing the direction by the sign of the drift guarantees a monotone scheme only for terms
+that are linear in the derivative. To check the assembled scheme, pass
+`check_monotonicity = true`: `pdesolve` then warns about neighbor weights with the wrong
+sign (see [the monotonicity diagnostic](solver.md#The-monotonicity-diagnostic)).

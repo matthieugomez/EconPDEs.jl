@@ -1,11 +1,11 @@
 # # He–Krishnamurthy (2013): intermediary asset pricing
 #
-# Households cannot hold the risky asset directly — they invest only through specialist
-# intermediaries, and their equity stake in an intermediary is capped at a multiple ``m`` of the
-# intermediary's net worth. The single state ``x`` is the specialists' wealth share. When ``x``
-# falls the sector's risk-bearing capacity shrinks, the constraint binds, and the price of risk
-# rises. The unknown is the specialists' wealth–consumption ratio ``p_S``; goods-market clearing
-# ties the aggregate price–consumption ratio ``p`` to it.
+# In He and Krishnamurthy (2013), households cannot hold the risky asset directly. They
+# invest through specialist intermediaries, and their equity stake in an intermediary is at
+# most a multiple ``m`` of its net worth. The single state ``x`` is the wealth share of
+# specialists. When ``x`` is low, the constraint binds, intermediaries can bear less risk,
+# and the price of risk rises. The unknown is the wealth–consumption ratio of specialists
+# ``p_S``; goods-market clearing then gives the aggregate price–consumption ratio ``p``.
 
 # ## Defining the model
 #
@@ -30,33 +30,31 @@ m = HeKrishnamurthy()
 
 # ## Defining the grid
 #
-# We define the grid, a `NamedTuple` keyed by the state variable ``x``, the specialists' wealth
-# share. It runs over ``(0, 1)`` — the endpoints are dropped — and is raised to the power ``1.5``,
-# which stretches points toward the lower boundary where specialists are poorly capitalized and the
-# intermediation constraint bites.
+# We define the grid, a `NamedTuple` keyed by the wealth share of specialists ``x``, on
+# ``(0, 1)`` without the endpoints. Raising the grid to the power ``1.5`` puts more points
+# near zero, where the intermediation constraint binds.
 
 xn = 100
 stategrid =  (; x = range(0, 1, length = xn+2)[2:(end-1)].^1.5)
 
 # ## Defining an initial guess
 #
-# We define the initial guess, a `NamedTuple` whose key is the single unknown function (`pS`, the
-# specialists' wealth–consumption ratio), initialized flat at one. This name — and its finite
-# differences, such as `pSx_up` — is what reappears inside the equation below.
+# We define the initial guess, a `NamedTuple` keyed by the wealth–consumption ratio of
+# specialists ``p_S``, equal to one everywhere. The PDE function below refers to ``p_S`` and
+# its finite differences by these names (for instance, `pSx_up`).
 
 guess = (; pS = ones(length(stategrid[:x])))
 
 # ## Defining the PDE
 #
-# We now write the function encoding the equilibrium conditions. Following the package convention,
-# it takes the current `state` (a grid point) and `u` — the local bundle holding the unknown and
-# its finite-difference derivatives there (`pS`, `pSx_up`, `pSx_down`, `pSxx`) — and returns the
-# time derivative `pSt`.
+# We now write the equilibrium conditions as a function. It takes the current grid point
+# `state` and the bundle `u` (each unknown and its finite-difference derivatives at that
+# point), and it returns the time derivative of each unknown.
 #
-# Goods-market clearing expresses the aggregate price–consumption ratio ``p`` (and its
-# derivatives) in terms of ``p_S``. The state volatility ``\sigma_x`` feeds back through prices, so
-# the upwind direction is chosen from the drift ``\mu_x``: forward `pSx_up` unless the drift turns
-# negative, then backward `pSx_down`.
+# Goods-market clearing gives the aggregate price–consumption ratio ``p`` and its
+# derivatives in terms of ``p_S``. The volatility of the state ``\sigma_x`` depends on
+# prices. The derivative is upwinded on the drift ``\mu_x``: forward differences first, then
+# backward ones if the drift turns out to be negative.
 
 function (model::HeKrishnamurthy)(state::NamedTuple, u::NamedTuple)
   ## `m` here is the intermediation multiplier (a model parameter), so the model instance is `model`.
@@ -112,9 +110,9 @@ result = pdesolve(m, stategrid, guess)
 
 # ## The solution
 #
-# We saved the price of risk ``\kappa`` on the grid. It tends to be elevated when specialists are
-# poorly capitalized (low ``x``) — exactly the region where the intermediation constraint binds
-# and the sector can absorb little risk.
+# We saved the price of risk ``\kappa`` on the grid. It is higher when specialists have
+# little wealth (low ``x``), because the intermediation constraint binds and the sector can
+# absorb little risk.
 
 xs = stategrid[:x]
 plot(xs, result.saved.κ; xlabel = "specialists' wealth share x", ylabel = "price of risk κ", legend = false)

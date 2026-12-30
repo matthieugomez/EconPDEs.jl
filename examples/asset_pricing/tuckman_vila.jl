@@ -1,9 +1,9 @@
-# # Tuckman–Vila (1992): a finite-horizon problem
+# # Tuckman–Vila (1992): arbitrage with holding costs
 #
-# So far every model has been stationary. Tuckman–Vila is **time-dependent**: an arbitrageur
-# faces holding costs over a finite horizon ``[0, T]``, so the value function ``F(z, \tau)``
-# depends on calendar time. `pdesolve` handles this by taking a time grid `τs` as a fourth
-# argument and solving **backward** from a terminal condition. The PDE function then takes a
+# In Tuckman and Vila (1992), an arbitrageur faces holding costs over a finite horizon
+# ``[0, T]``. Unlike the other examples, this one is **time-dependent**: the value function
+# ``F(z, \tau)`` depends on calendar time. `pdesolve` takes a time grid `τs` as a fourth
+# argument and solves **backward** from a terminal condition, and the PDE function takes a
 # third argument `τ`:
 #
 # ```math
@@ -18,6 +18,7 @@
 using EconPDEs, Plots
 
 Base.@kwdef struct TuckmanVilaModel
+    ## Annual values in the 1991 working paper; ρ and σ are estimated on monthly data (Table II)
     c::Float64 = 0.006    # holding cost per unit of time
     r::Float64 = 0.09     # risk-free rate
     ρ::Float64 = 5.42     # mean-reversion speed of the state z
@@ -32,13 +33,14 @@ m = TuckmanVilaModel()
 
 # ## Defining the grid
 #
-# We define the grid, a `NamedTuple` whose key is the state variable (`z`). The grid extends 30
-# stationary standard deviations of ``z`` (a mean-reverting Gaussian) on each side of zero. The
-# value function grows with ``|z|``, so the default reflecting boundaries are wrong there, but the
-# drift ``\mu - \rho z`` that multiplies ``F_z`` when the arbitrageur holds a position points
-# inward for large ``|z|``, so boundaries this far out do not affect the solution near zero.
-# Because the problem is finite-horizon, we also build a time grid `τs` over ``[0, T]``, which
-# `pdesolve` will march backward along.
+# We define the grid, a `NamedTuple` keyed by the state variable ``z``, a mean-reverting
+# Gaussian process. It extends 30 stationary standard deviations on each side of zero. The
+# value function grows with ``|z|``, so the default reflecting boundaries are wrong there.
+# But when the arbitrageur holds a position, the drift that multiplies ``F_z``,
+# ``\mu - \rho z``, points inward for large ``|z|``, so boundaries this far out do not
+# affect the solution near zero.
+#
+# We also build a time grid `τs` over ``[0, T]``, along which `pdesolve` solves backward.
 
 function initialize_stategrid(m::TuckmanVilaModel; zn = 401)
     zmax = 30 * sqrt(m.σ^2 / (2 * m.ρ))
@@ -47,10 +49,10 @@ end
 
 # ## Defining an initial guess
 #
-# We define the initial guess, a `NamedTuple` whose key is the unknown function (`F`), which here
-# doubles as the terminal condition at `τs[end]`. These names (and the finite differences of
-# ``F``, such as `Fz_up`) are what reappear in the equation below. We then build the grid, guess,
-# and time grid from the model:
+# We define the guess, a `NamedTuple` keyed by the unknown ``F``. In a time-dependent
+# problem, it is the terminal condition at `τs[end]`. The PDE function below refers to ``F``
+# and its finite differences by these names (for instance, `Fz_up`). We then build the grid,
+# the guess, and the time grid from the model:
 
 function initialize_guess(m::TuckmanVilaModel, stategrid)
     zn = length(stategrid[:z])
@@ -63,14 +65,14 @@ guess = initialize_guess(m, stategrid)
 
 # ## Defining the PDE
 #
-# We now write the function encoding the HJB equation. Following the package convention, it
-# takes the current `state` (a grid point) and `u` (each unknown together with its
-# finite-difference derivatives there) and returns the time derivative of each unknown. Because
-# the problem is time-dependent, it also takes a third argument, the time `τ`.
+# We now write the equation as a function. It takes the current grid point `state` and the
+# bundle `u` (each unknown and its finite-difference derivatives at that point), and it
+# returns the time derivative of each unknown. Since the problem is time-dependent, it also
+# takes the time `τ`.
 #
-# The drift that multiplies ``F_z`` depends on the position: it is ``\mu - \rho z`` once the
-# optimal position is substituted in, and ``-\rho z`` without a position. Each case is upwinded on
-# the sign of its own drift.
+# The drift that multiplies ``F_z`` depends on the position: it is ``\mu - \rho z`` at the
+# optimal position, and ``-\rho z`` without a position. Each case is upwinded on the sign of
+# its own drift.
 
 function (m::TuckmanVilaModel)(state::NamedTuple, u::NamedTuple, τ::Number)
     (; c, r, ρ, σ, a, T) = m
@@ -98,18 +100,17 @@ end
 
 # ## Solving the model
 #
-# `pdesolve` takes the time grid `τs` as a fourth argument and marches backward from the terminal
-# condition (`verbose = false` skips the printout, one line per date):
+# `pdesolve` takes the time grid `τs` as a fourth argument, and solves backward from the
+# terminal condition (`verbose = false` skips the printout, one line per date):
 
 result = pdesolve(m, stategrid, guess, τs; verbose = false)
 
 # ## The solution
 #
-# For a time-dependent problem each solution array has a trailing time dimension:
-# `result.solution.F[:, i]` is the solution at time `τs[i]` (so `result.solution.F[:, end]`
-# is the terminal condition). To make the backward time dimension visible, we fix a
-# representative state near ``z = 0`` and plot its value over calendar time. The value
-# falls to the terminal condition ``F = 0`` as ``\tau`` approaches ``T``.
+# Each solution array has a trailing time dimension: `result.solution.F[:, i]` is the
+# solution at time `τs[i]`, and `result.solution.F[:, end]` is the terminal condition. We
+# plot the value near ``z = 0`` over time. It falls to the terminal value ``F = 0`` as
+# ``\tau`` approaches ``T``.
 
 zs = stategrid[:z]
 z0_index = argmin(abs.(zs))

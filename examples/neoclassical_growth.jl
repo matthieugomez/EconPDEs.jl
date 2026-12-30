@@ -1,9 +1,8 @@
 # # Neoclassical growth model
 #
-# The deterministic neoclassical (Ramsey–Cass–Koopmans) growth model is the gentlest
-# introduction: one state variable, one value function, and a familiar calibration. For
-# validation, the example creates a second parameter instance that satisfies a closed-form
-# restriction. A representative household chooses consumption to solve
+# The deterministic neoclassical (Ramsey–Cass–Koopmans) growth model is the simplest
+# example, with one state variable and one value function. A representative household
+# chooses consumption to solve
 #
 # ```math
 # \max_{c} \int_0^\infty e^{-\rho t}\, \frac{c^{1-\gamma}}{1-\gamma}\, dt
@@ -18,10 +17,9 @@
 #
 # with first-order condition ``c = v'(k)^{-1/\gamma}``.
 #
-# This is the same model solved step by step in [Getting started](../getting_started.md).
-# Here it is packaged the way the rest of the examples are — parameters in a `struct`, the
-# equation as a callable on it — and the numerical solution is plotted against the
-# closed-form benchmark.
+# [Getting started](../getting_started.md) solves this model step by step. Here it is
+# written like the other examples, with the parameters in a `struct` and the equation as a
+# method of this `struct`, and the solution is compared with a closed form.
 
 # ## Defining the model
 #
@@ -37,18 +35,18 @@ Base.@kwdef struct NeoclassicalGrowthModel
     γ::Float64 = 2.0     # relative risk aversion
 end
 
-# The default parameters match the introductory calibration:
+# The default parameters are those of Getting started:
 
 m = NeoclassicalGrowthModel()
 
-# To validate the full numerical solution, we also build a second instance that imposes a
-# restriction with a closed-form solution:
+# To check the numerical solution, we also build a second instance, with parameters for
+# which the model has a closed form:
 #
 # ```math
 # \rho = \delta(\alpha \gamma - 1), \qquad \alpha\gamma > 1.
 # ```
 #
-# In that case the optimal policy and value function are
+# Under this restriction, the optimal policy and the value function are
 #
 # ```math
 # c(k) = \phi A k^\alpha, \qquad
@@ -56,8 +54,7 @@ m = NeoclassicalGrowthModel()
 # \qquad \phi = 1 - \frac{1}{\gamma}.
 # ```
 #
-# This closed-form instance is the one we solve below, so that the numerical solution can be
-# checked against it.
+# We solve this second instance below, and compare the solution with the closed form.
 
 γ_benchmark = 4.0
 m_benchmark = NeoclassicalGrowthModel(;
@@ -67,9 +64,9 @@ m_benchmark = NeoclassicalGrowthModel(;
 
 # ## Defining the grid
 #
-# We define the grid, a `NamedTuple` keyed by capital ``k``. We center it on the benchmark steady
-# state ``\bar k`` (where ``\alpha A \bar k^{\alpha-1} = \rho + \delta``), spanning ``0.1\bar k`` to
-# ``5\bar k``.
+# We define the grid, a `NamedTuple` keyed by capital ``k``. It runs from ``0.1\bar k`` to
+# ``5\bar k``, where ``\bar k`` is the steady state, given by
+# ``\alpha A \bar k^{\alpha-1} = \rho + \delta``.
 
 (; A, α, δ, ρ, γ) = m_benchmark
 φ = 1 - 1 / γ
@@ -78,35 +75,33 @@ stategrid = (; k = range(0.1 * k̄, 5 * k̄, length = 1000))
 
 # ## Defining an initial guess
 #
-# We define the initial guess, a `NamedTuple` keyed by the unknown ``v`` — one value per grid point,
-# the generic value of consuming gross output forever. These names (and the finite differences of
-# ``v``, such as `vk_up`) are what reappear in the equation below.
+# We define the initial guess, a `NamedTuple` keyed by the unknown ``v``, with one value per
+# grid point. We use the value of consuming gross output forever. The PDE function below
+# refers to ``v`` and its finite differences by these names (for instance, `vk_up`).
 
 guess = (; v = [(A * k^α)^(1 - γ) / (1 - γ) / ρ for k in stategrid[:k]])
 
-# We also define the closed-form policy and value functions, used later to validate the numerical
-# solution:
+# We also define the closed-form policy and value function, to check the solution below:
 
 closed_form_consumption(k) = φ * A * k^α
 closed_form_value(k) = (φ * A)^(-γ) * k^(1 - α * γ) / (1 - α * γ)
 
 # ## Defining the PDE
 #
-# We now write the function encoding the HJB equation. Following the package convention, it
-# takes the current `state` (a grid point) and `u` — the local bundle holding each unknown and
-# its finite-difference derivatives there (here `v`, `vk_up`, `vk_down`) — and returns the time
-# derivative `vt` of each unknown.
+# We now write the HJB equation as a function. It takes the current grid point `state` and
+# the bundle `u` (each unknown and its finite-difference derivatives at that point), and it
+# returns the time derivative of each unknown.
 #
-# The capital drift ``\dot k`` can point either way, so the first derivative is *upwinded*:
-# forward (`vk_up`) where the implied drift is positive, backward (`vk_down`) where it is
-# negative, and the consumption that sets the drift to zero at the steady state in between. A
-# second `NamedTuple` saves consumption `c` and the drift `μk` on the grid.
+# The drift of capital ``\dot k`` can have either sign, so the first derivative is
+# *upwinded*: forward (`vk_up`) where the implied drift is positive, and backward
+# (`vk_down`) where it is negative. If neither direction is consistent with its own drift,
+# as can happen near the steady state, consumption is such that the drift is zero. A second
+# `NamedTuple` saves consumption `c` and the drift `μk` on the grid.
 #
-# The return value follows the package's sign convention: `vt = -(RHS - ρv)` is the time
-# derivative that makes the *time-dependent* equation ``\rho v = \text{RHS} + \partial_t v``
-# hold, and `pdesolve` integrates this false transient until it stops moving — with this
-# sign the iteration converges to the stationary solution; with the opposite sign it
-# diverges.
+# The return value follows the sign convention of the package: `vt = -(RHS - ρv)` is the
+# time derivative in the *time-dependent* equation ``\rho v = \text{RHS} + \partial_t v``.
+# The iteration converges to the stationary solution with this sign, and diverges with the
+# opposite one.
 
 function (m::NeoclassicalGrowthModel)(state::NamedTuple, u::NamedTuple)
     (; A, α, δ, ρ, γ) = m
@@ -139,10 +134,9 @@ result = pdesolve(m_benchmark, stategrid, guess)
 
 # ## The solution
 #
-# Since this calibration has an analytical solution, the example can check the whole
-# numerical policy and value function, not just the steady state. The errors below are not
-# zero because the PDE is solved on a finite-difference grid, but they should be small and
-# shrink as the grid is refined.
+# This calibration has a closed form, so we can check the whole policy and value function
+# rather than only the steady state. The errors come from the finite-difference grid: they
+# should be small, and shrink as the grid is refined.
 
 ks = stategrid[:k]
 c_closed = closed_form_consumption.(ks)
@@ -157,9 +151,9 @@ plot(ks, result.solution.v; xlabel = "capital k", ylabel = "value v(k)",
      label = "numerical")
 plot!(ks, v_closed; linestyle = :dash, label = "closed form")
 
-# Consumption rises with capital (left). The capital drift ``\mu_k`` (right) is positive
-# below the steady state and negative above it, crossing zero exactly at ``\bar k`` — the
-# saddle-path-stable steady state the economy is drawn toward.
+# Consumption rises with capital (left). The drift of capital ``\mu_k`` (right) is positive
+# below the steady state ``\bar k`` and negative above it, so capital converges to
+# ``\bar k``.
 
 p1 = plot(ks, result.saved.c; xlabel = "capital k", ylabel = "consumption c(k)",
           label = "numerical")

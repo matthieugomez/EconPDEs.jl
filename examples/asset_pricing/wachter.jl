@@ -1,40 +1,48 @@
 # # Wachter (2013): time-varying rare-disaster risk
 #
-# Wachter asks whether a time-varying probability of rare consumption disasters can explain the
-# high mean and volatility of the equity premium. Consumption follows a jump–diffusion: most of
-# the time it grows smoothly, but at Poisson rate ``\lambda_t`` a disaster strikes and lowers
-# consumption by a random factor ``e^{Z}`` (with ``Z<0``). The single state is the disaster
-# intensity ``\lambda_t``, which mean-reverts as a square-root (CIR) process:
+# Wachter (2013) asks whether a time-varying probability of rare consumption disasters can
+# explain the high mean and volatility of the equity premium. Consumption usually grows
+# smoothly, but disasters arrive at the Poisson rate ``\lambda_t`` and multiply consumption
+# by a random factor ``e^{Z}`` (with ``Z<0``). The single state is the disaster intensity
+# ``\lambda_t``, which follows a mean-reverting square-root process:
 #
 # ```math
 # d\lambda_t = \kappa_\lambda(\bar\lambda - \lambda_t)\,dt + \nu_\lambda\sqrt{\lambda_t}\,dB_t.
 # ```
 #
-# With Epstein–Zin preferences the unknown is the wealth–consumption ratio ``p(\lambda)``. Because
-# disaster risk moves over time, so do risk premia and valuations — even though realized
-# consumption is smooth outside disasters.
+# The unknown is the wealth–consumption ratio ``p(\lambda)`` under Epstein–Zin preferences.
+# Risk premia and valuations move with ``\lambda``, even though consumption is smooth
+# outside disasters.
 
 # ## Defining the model
 #
-# The parameters live in a `struct`:
+# The size of disasters follows the declines in consumption observed across 22 countries
+# between 1870 and 2006 (Barro and Ursúa, 2008). We read their frequencies off Figure 7
+# (panel A) of Wachter (2013):
 
 using EconPDEs, Distributions, Plots
 
+declines = range(0.114, 0.669, length = 20)
+frequencies = [20, 14, 16, 9, 6, 3, 4, 2, 1, 1, 2, 3, 1, 0, 1, 1, 1, 0, 1, 1]
+
+# The parameters live in a `struct`. They are the annual values of Table I in Wachter (2013), except
+# for ``\psi``:
+
 Base.@kwdef struct WachterModel{T<: Distribution}
     ## consumption process parameters
-    μ::Float64 = 0.025      # expected consumption growth
+    μ::Float64 = 0.0252     # expected consumption growth outside disasters
     σ::Float64 = 0.02       # volatility of consumption growth
 
     ## disaster process parameters
     λbar::Float64 = 0.0355  # long-run mean disaster intensity
     κλ::Float64 = 0.08      # mean-reversion speed of disaster intensity
     νλ::Float64 = 0.067     # volatility of disaster intensity
-    ZDistribution::T = Normal(-0.4, 0.25) # distribution of disaster jump size Z (log consumption drop); from Ian Martin higher order cumulants paper
+    ZDistribution::T = DiscreteNonParametric(log.(1 .- declines), frequencies ./ sum(frequencies)) # distribution of disaster jump size Z (log consumption drop)
 
     ## utility parameters
     ρ::Float64 = 0.012      # discount rate
     γ::Float64 = 3.0        # relative risk aversion
-    ψ::Float64 = 1.1        # elasticity of intertemporal substitution
+    ψ::Float64 = 1.1        # elasticity of intertemporal substitution (the paper uses 1, which makes p constant)
 end
 
 # We solve the model at its default parameters:
@@ -43,12 +51,11 @@ m = WachterModel()
 
 # ## Defining the grid
 #
-# We define the grid, a `NamedTuple` whose key is the state variable (`λ`, the disaster
-# intensity). The state ``\lambda`` ranges from zero up to far above its long-run mean
-# ``\bar\lambda``: valuations near ``\bar\lambda`` depend on states with a much higher intensity,
-# so a short grid would overstate them. Squaring the grid concentrates points near zero. The
-# ``\sqrt\lambda`` diffusion vanishes at ``\lambda = 0``, a degenerate boundary where no condition
-# is imposed.
+# We define the grid, a `NamedTuple` keyed by the disaster intensity ``\lambda``. It runs
+# from zero to far above the long-run mean ``\bar\lambda``, because valuations near
+# ``\bar\lambda`` depend on states with a much higher intensity: a shorter grid would
+# overstate them. Squaring the grid puts more points near zero. No boundary condition is
+# needed at ``\lambda = 0``, where the volatility ``\sqrt\lambda`` vanishes.
 
 function initialize_stategrid(m::WachterModel; λn = 200)
   (; λ = range(0.0, sqrt(2.0), length = λn).^2)
@@ -56,9 +63,10 @@ end
 
 # ## Defining an initial guess
 #
-# We define the initial guess, a `NamedTuple` whose key is the unknown function (`p`, the
-# wealth–consumption ratio). These names (and the finite differences of ``p``, such as `pλ_up`)
-# are what reappear in the equation below. We then build the grid and guess from the model:
+# We define the initial guess, a `NamedTuple` keyed by the wealth–consumption ratio ``p``,
+# with one value per grid point. The PDE function below refers to ``p`` and its finite
+# differences by these names (for instance, `pλ_up`). We then build the grid and the guess
+# from the model:
 
 function initialize_guess(m::WachterModel, stategrid)
     λn = length(stategrid[:λ])
@@ -70,9 +78,9 @@ guess = initialize_guess(m, stategrid)
 
 # ## Defining the PDE
 #
-# We now write the function encoding the HJB equation. Following the package convention, it
-# takes the current `state` (a grid point) and `u` (each unknown together with its
-# finite-difference derivatives there) and returns the time derivative of each unknown.
+# We now write the equation as a function. It takes the current grid point `state` and the
+# bundle `u` (each unknown and its finite-difference derivatives at that point), and it
+# returns the time derivative of each unknown.
 
 function (m::WachterModel)(state::NamedTuple, u::NamedTuple)
     (; μ, σ, λbar, κλ, νλ, ZDistribution, ρ, γ, ψ) = m
@@ -109,9 +117,9 @@ result = pdesolve(m, stategrid, guess)
 
 # ## The solution
 #
-# The wealth–consumption ratio falls as the disaster intensity ``\lambda`` rises, from about 61 at
-# ``\lambda = 0`` to 51 at ``\lambda = 0.1``: when a disaster is more likely, the representative
-# agent discounts the consumption claim more heavily and valuations drop. We plot the range where
+# The wealth–consumption ratio falls with the disaster intensity, from about 85 at
+# ``\lambda = 0`` to 79 at ``\lambda = 0.1``, because the representative agent discounts the
+# consumption claim more when a disaster is more likely. We plot the range in which
 # ``\lambda`` spends most of its time.
 
 λs = stategrid[:λ]

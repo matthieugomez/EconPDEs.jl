@@ -1,17 +1,18 @@
-# # Achdou–Han–Lasry–Lions–Moll: consumption–saving with two income states
+# # Consumption–saving with two income states (Achdou et al., 2022)
 #
-# A household saves in a riskless asset ``a`` at rate ``r`` and earns a labor income that
-# switches between a low value ``y_l`` and a high value ``y_h`` as a two-state Poisson process
-# (intensities ``\lambda_{lh}``, ``\lambda_{hl}``). There is **one** continuous state (assets
-# ``a``) but **two coupled value functions** ``v_l(a)`` and ``v_h(a)``, one per income state,
-# linked by the income transitions:
+# This is the consumption–saving problem of Achdou et al. (2022) with two income states. A
+# household saves in a riskless asset ``a`` at rate ``r``, and its labor income switches
+# between a low value ``y_l`` and a high value ``y_h`` as a Poisson process (with
+# intensities ``\lambda_{lh}`` and ``\lambda_{hl}``). There is **one** continuous state,
+# assets ``a``, but **two** value functions ``v_l(a)`` and ``v_h(a)``, one per income state,
+# coupled by the income transitions:
 #
 # ```math
 # \rho\, v_j(a) = \max_c \frac{c^{1-\gamma}}{1-\gamma} + v_j'(a)\,(y_j + r a - c) + \lambda_{jk}\,\bigl(v_k(a)-v_j(a)\bigr), \qquad j \ne k.
 # ```
 #
-# A **borrowing constraint** ``a \ge \underline a`` is enforced by preventing the asset drift
-# from turning negative at the lower bound.
+# The household also faces a **borrowing constraint** ``a \ge \underline a``: the drift of
+# assets cannot be negative at the lower bound.
 
 # ## Defining the model
 #
@@ -37,18 +38,21 @@ m = AchdouHanLasryLionsMollModel_TwoStates()
 
 # ## Defining the grid
 #
-# We define the grid, a `NamedTuple` keyed by the single continuous state ``a``. The asset grid is
-# finer near the borrowing limit, where consumption is most curved; the borrowing limit itself is
-# nudged just inside the natural limit ``-y_l/r`` to keep consumption strictly positive there.
+# We define the grid, a `NamedTuple` keyed by the continuous state ``a``. The grid is finer
+# near the borrowing limit, where consumption has the most curvature. The borrowing limit is
+# slightly above the natural limit ``-y_l/r``, so that consumption stays strictly positive
+# there.
 
 m.amin += 0.001
 stategrid = (; a = m.amin .+ range(0, (m.amax - m.amin)^(1 / 2), length = 200) .^ 2)
 
 # ## Defining an initial guess
 #
-# We define the initial guess, a `NamedTuple` keyed by the two unknown value functions ``v_l`` and
-# ``v_h`` — one autarky-style starting value per grid point. These names (and their finite
-# differences, such as `vla_up`) are what reappear in the equation below.
+# We define the initial guess, a `NamedTuple` keyed by the two unknown value functions
+# ``v_l`` and ``v_h``, with one value per grid point. We use the value function of a
+# household whose income is constant and who can borrow against it. The PDE function below
+# refers to ``v_l`` and ``v_h`` and their finite differences by these names (for instance,
+# `vla_up`).
 
 guess = (;
     vl = (m.ρ ./ m.γ .+ (1 .- 1 / m.γ) .* m.r)^(-m.γ) .* (stategrid[:a] .+ m.yl ./ m.r) .^ (1 - m.γ) ./ (1 - m.γ),
@@ -57,13 +61,14 @@ guess = (;
 
 # ## Defining the PDE
 #
-# We now write the function encoding the HJB equation. Following the package convention, it
-# takes the current `state` (a grid point) and `u` (each unknown together with its
-# finite-difference derivatives there) and returns the time derivative of each unknown.
+# We now write the equation as a function. It takes the current grid point `state` and the
+# bundle `u` (each unknown and its finite-difference derivatives at that point), and it
+# returns the time derivative of each unknown.
 #
-# In each income state we upwind the asset drift on its sign, capping the implied consumption
-# rather than flooring the marginal value (Newton may try negative marginal values). At the
-# borrowing constraint the drift is set to zero. We save consumption `cl`, `ch` to plot.
+# In each income state, the derivative is upwinded on the sign of the asset drift, and the
+# drift is set to zero when the borrowing constraint binds. We cap consumption because
+# Newton iterates can take negative marginal values. We save consumption and the asset drift
+# to plot them.
 
 function (m::AchdouHanLasryLionsMollModel_TwoStates)(state::NamedTuple, u::NamedTuple)
     (; yl, yh, λlh, λhl, r, ρ, γ, amin) = m
@@ -119,10 +124,11 @@ result = pdesolve(m, stategrid, guess)
 
 # ## The solution
 #
-# Consumption rises with wealth in both income states and is higher when income is high (left).
-# The saving rate (right) is pinned at zero at the borrowing limit for the low-income household —
-# which is forced to consume its income ``y_l + r a`` — and negative above it: the household runs
-# down its wealth while income is low, and saves while income is high.
+# Consumption rises with wealth in both income states, and is higher when income is high
+# (left). The drift of assets (right) is positive when income is high and negative when
+# income is low, so households save in good times and run down their wealth in bad times. At
+# the borrowing limit, the low-income household consumes its income ``y_l + r a`` and its
+# drift is zero.
 
 as = stategrid[:a]
 idx = 1:div(length(as), 3)          # left third of the asset grid, where the curvature is

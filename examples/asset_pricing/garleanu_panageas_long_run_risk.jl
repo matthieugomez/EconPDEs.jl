@@ -1,42 +1,30 @@
-# # Gârleanu–Panageas with long-run risk: values backward, prices forward
+# # Gârleanu–Panageas with long-run risk
 #
-# This example solves a heterogeneous-agent a la Gârleanu–Panageas economy but where the
-# aggregate endowment process has long-run-risk dynamics. There are now three state
-# variables: `x`, the type-A consumption share; `μ`, expected endowment growth; and `v`,
-# the conditional variance of endowment growth.
+# This example solves the heterogeneous-agent economy of Gârleanu and Panageas (2015) with
+# long-run risk in the aggregate endowment. There are now three state variables: `x`, the
+# consumption share of type A; `μ`, expected endowment growth; and `v`, the variance of
+# endowment growth. To my knowledge, this model has not been studied before, in part because
+# models with three state variables are hard to solve.
 #
-# To my knowledge, no one has ever discussed such a model
-# --- one reason being that it is hard to solve models on a 3D state grid.
-# The example presents a helpful solution method: formulate the model in EconPDEs by treating the
-# interest rate and prices of risk as state-dependent unknown functions, and solve the
-# joint system in one continuation that marches the valuation equations backward in
-# pseudo-time and relaxes the market-clearing equations forward (tâtonnement), using a
-# signed per-unknown time step `Δ`.
-#
-# This example illustrates a useful way to write general-equilibrium asset-pricing
-# systems. Rather than first solving the equilibrium pricing equations for the interest
-# rate and prices of risk as functions of the value functions, we keep those prices as
-# unknown functions on the grid. The unknown is
+# The example also illustrates a useful way to write general-equilibrium models. Rather than
+# expressing the interest rate and the prices of risk as functions of the value functions,
+# we keep them as unknown functions on the grid. The unknowns are
 #
 #     (pA, pB, ϕ1, ϕ2, r, κC, κM, κV)
 #
-# where the first four entries are valuation functions and the last four are
-# state-dependent equilibrium price functions. Their equations are algebraic
-# restrictions: the supplied `r`, `κC`, `κM`, and `κV` must equal the values implied by
-# market clearing at that state.
+# where the first four are valuation functions and the last four are equilibrium prices. The
+# equations for the prices are market-clearing conditions: at each grid point, `r`, `κC`,
+# `κM`, and `κV` must equal the values implied by market clearing.
 #
-# This formulation is often better conditioned than eliminating prices. In a simple
-# one-dimensional model, substituting the equilibrium `r(V)` and `κ(V)` formulas directly
-# into the HJB can simplify the system. In higher-dimensional models with several prices
-# of risk, the same substitution makes the PDE operator much more nonlinear: prices affect
-# consumption volatilities, the consumption-share drift, upwind directions, and cross
-# derivatives. Keeping prices as algebraic unknowns makes the system larger but cleaner:
-# optimization equations and market-clearing equations are solved simultaneously.
+# The system is larger, but it is often easier to solve. In a model with one state,
+# substituting the equilibrium prices into the HJB equation can simplify the system. With
+# several states and several prices of risk, the same substitution makes the PDE much more
+# nonlinear, because prices affect the volatility of consumption, the drift of the
+# consumption share, the upwind directions, and the cross derivatives.
 #
-# The same trick can be useful in other asset-pricing models whenever endogenous prices,
-# risk premia, or volatilities feed back strongly into the law of motion. It is not needed
-# in every model: when the equilibrium prices have simple closed forms and substituting
-# them leaves a well-conditioned HJB, the shorter reduced-form PDE is preferable.
+# The same approach can help in other models in which prices, risk premia, or volatilities
+# feed back strongly into the law of motion. It is not needed when the equilibrium prices
+# have simple closed forms and the substituted equation is easy to solve.
 
 using EconPDEs
 using Distributions
@@ -62,6 +50,10 @@ struct GarleanuPanageasLongRunRiskModel
     δ2::Float64
     ω::Float64
 end
+
+# Preferences, demographics, and labor income are calibrated as in Gârleanu and Panageas (2015).
+# The processes for expected growth and variance are those of Bansal and Yaron (2004), converted
+# to annual rates.
 
 function GarleanuPanageasLongRunRiskModel(;
         γA = 1.5, ψA = 0.7, γB = 10.0, ψB = 0.05, ρ = 0.001,
@@ -227,8 +219,7 @@ function (model::GarleanuPanageasLongRunRiskModel)(state::NamedTuple, u::NamedTu
     return (; pAt, pBt, ϕ1t, ϕ2t, rt, κCt, κMt, κVt), (; κ = sqrt(κ2))
 end
 
-# Define the state grid and the initial guess for value functions and equilibrium price
-# functions.
+# We define the state grid and the initial guess for the value functions and the prices.
 function initialize_stategrid(m::GarleanuPanageasLongRunRiskModel;
         xn = 20, μn = 5, vn = 5)
     μsd = sqrt(m.νμ^2 * m.vbar / (2 * m.κμ))
@@ -269,67 +260,59 @@ m = GarleanuPanageasLongRunRiskModel()
 stategrid = initialize_stategrid(m)
 guess = initialize_guess(m, stategrid)
 
-# ## Solving jointly: values backward, prices forward
+# ## Solving the model
 #
-# The eight equations have two natures. The four valuation equations are backward
-# equations: discounting makes their false transient stable when marched backward in
-# pseudo-time, which is EconPDEs' baseline convention (and the reason for the leading
-# minus in `pAt`, `pBt`, `ϕ1t`, `ϕ2t`). The four market-clearing equations are written
-# in the natural tâtonnement direction, `rt = r_implied - r`: the price adjusts
-# *forward* toward the value implied by market clearing.
+# The eight equations are of two types. The four valuation equations are solved *backward*
+# in time, the usual convention of the package, hence the minus sign in `pAt`, `pBt`, `ϕ1t`,
+# and `ϕ2t`. The four market-clearing equations are written as `rt = r_implied - r`: the
+# price adjusts *forward* toward the value implied by market clearing (a *tâtonnement*).
 #
-# A signed per-unknown `Δ` expresses exactly this: positive entries march an equation
-# backward, negative entries forward, and the magnitudes set relative speeds. Two
-# choices matter here.
+# We therefore give `pdesolve` one time step `Δ` per unknown. The sign of each entry sets
+# the direction, positive for backward and negative for forward, and its magnitude sets the
+# relative speed. The magnitudes reflect two facts:
 #
-# * Prices need damping. The feedback loop from the prices of risk to the consumption-share
-#   volatility to the valuation-ratio volatilities and back to the implied prices of
-#   risk is strong (type-B agents are very risk averse), so undamped market clearing
-#   overshoots. `Δ = -1` moves each price halfway toward its implied value per step —
-#   an implicit, damped tâtonnement.
-# * Values can move much faster than prices. Given prices, the valuation block is a
-#   well-behaved system of parabolic equations, so it gets a time step 100 times
-#   larger: each pseudo-time step solves the valuation equations essentially exactly
-#   at the current prices, jointly with the damped price update.
+# * Prices must adjust gradually. The prices of risk affect the volatility of the
+#   consumption share, which affects the volatility of the valuation ratios, which in turn
+#   affects the prices of risk. This feedback is strong because type-B agents are very risk
+#   averse, so an immediate adjustment overshoots. With `Δ = -1`, each price moves halfway
+#   toward its implied value at every step.
+# * Values can adjust much faster. Given prices, the valuation equations are well behaved,
+#   so their time step is 100 times larger. Each step then solves them almost exactly at the
+#   current prices.
 #
-# The `Δ` entries fix a relative profile; the continuation scales all of them by one
-# common adaptive factor. Left alone, that factor grows after every successful step, so
-# the damping fades and the iteration turns into full Newton on the whole system. On
-# fine grids that is premature: the price feedback loop becomes locally expansive (on
-# this model around `xn = 50`), undamped market-clearing steps far from the solution
-# fail, and the continuation wastes dozens of iterations thrashing between step sizes.
-# We therefore solve in two stages.
+# These entries set relative speeds, and `pdesolve` scales all of them by a common factor.
+# By default, this factor grows after every successful step, so prices end up adjusting
+# immediately. On fine grids (around `xn = 50` in this model), this happens too early: steps
+# far from the solution fail, and the solver wastes dozens of iterations. We therefore solve
+# in two stages:
 #
-# 1. A **capped continuation** (`maxΔ = 3`): the adaptive factor may not grow beyond 3,
-#    so the price step stays damped throughout. An *implicit* damped step converges
-#    even where the feedback is too strong for explicit price updates — but only
-#    linearly, so tight tolerances would be slow. We stop at a loose `abstol = 1e-5`.
-# 2. A single **undamped Newton solve** (`Δ = Inf`) from the stage-1 iterate. The 1e-5
-#    handoff is well inside Newton's basin of attraction, and the polish finishes at
-#    machine precision in a handful of iterations.
+# 1. **Gradual adjustment** (`maxΔ = 3`). The factor cannot grow beyond 3, so prices adjust
+#    gradually throughout. This stage converges reliably but only linearly, so we stop at a
+#    loose tolerance, `abstol = 1e-5`.
+# 2. **Newton's method** (`Δ = Inf`), starting from the result of the first stage. This
+#    stage converges in a few iterations.
 #
-# The `Δ` profile is not delicate: value steps from 10 to 1000, price steps from
-# -0.1 to -10, and caps from 1 to 10 all converge, on grids from 10×5×5 to 100×5×5
-# and beyond. The handoff tolerance is the one number that matters: from a much
-# looser handoff (say 1e-2) the undamped Newton solve diverges, so stage 1 must run
-# to 1e-5 before switching.
+# The exact time steps matter little: value steps from 10 to 1000, price steps from -0.1 to
+# -10, and caps from 1 to 10 all converge, on grids from 10×5×5 to 100×5×5. The tolerance of
+# the first stage matters more: with a much looser one (say, 1e-2), the second stage
+# diverges.
 
 Δprofile = (; pA = 100.0, pB = 100.0, ϕ1 = 100.0, ϕ2 = 100.0,
             r = -1.0, κC = -1.0, κM = -1.0, κV = -1.0)
 
-## stage 1 — capped damped continuation: robust from the analytical guess
+## stage 1: gradual adjustment of prices
 stage1 = pdesolve(m, stategrid, guess; Δ = Δprofile, maxΔ = 3.0,
                   abstol = 1e-5, maxiters = 100)
 
-## stage 2 — undamped Newton polish: quadratic finish from the loose handoff
+## stage 2: Newton's method
 result = pdesolve(m, stategrid, stage1.solution; Δ = Inf, maxiters = 100)
 
 # ## The solution
 #
-# The model has three state variables, so we inspect one-dimensional slices of the
-# equilibrium price schedules. First vary expected growth ``\mu`` while holding variance
-# fixed at the middle grid point. Then vary variance ``v`` while holding expected growth
-# fixed at the middle grid point. The total price of risk is
+# Since the model has three state variables, we plot equilibrium prices along one dimension
+# at a time: first for different values of expected growth ``\mu``, with variance at the
+# middle of the grid, and then for different values of variance ``v``, with expected growth
+# at the middle of the grid. The total price of risk is
 # ``\kappa = \sqrt{\kappa_C^2 + \kappa_\mu^2 + \kappa_v^2}``.
 
 xgrid = stategrid.x

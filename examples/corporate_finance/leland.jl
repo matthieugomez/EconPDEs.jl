@@ -1,21 +1,22 @@
 # # Leland (1994): optimal default
 #
-# Leland's model of a levered firm is a classic optimal-stopping problem. The full paper values
-# risky debt and studies capital structure; this example isolates the equityholders' default
-# decision. After-tax cash flow ``\delta`` follows a geometric Brownian motion
-# ``d\delta = \mu\delta\,dt + \sigma\delta\,dW``. The firm has issued perpetual debt with coupon
-# ``C``, which is deductible at the tax rate ``\tau``; equity holders receive the flow
-# ``\delta-(1-\tau)C`` but may **default** (walk away) whenever they choose. Equity value
-# ``E(\delta)`` is thus the value of the option to keep the firm alive, and solves the HJB
-# variational inequality
+# Leland (1994) studies the value of risky debt and the capital structure of a firm. This
+# example isolates the default decision of equity holders, a classic optimal-stopping
+# problem.
+#
+# The cash flow ``\delta`` follows a geometric Brownian motion
+# ``d\delta = \mu\delta\,dt + \sigma\delta\,dW``. The firm has issued perpetual debt with
+# coupon ``C``, which is deductible at the tax rate ``\tau``. Equity holders receive the
+# flow ``\delta-(1-\tau)C``, but can **default** whenever they choose. The value of equity
+# ``E(\delta)`` solves the HJB variational inequality
 #
 # ```math
 # \min\Bigl\{\, r E - \bigl(\delta-(1-\tau)C\bigr) - \mu\delta\,E'(\delta) - \tfrac12\sigma^2\delta^2 E''(\delta),\;\; E(\delta)\,\Bigr\} = 0,
 # ```
 #
-# with default payoff ``0`` (limited liability). This delivers the value-matching
-# ``E(\delta^*)=0`` and smooth-pasting ``E'(\delta^*)=0`` conditions at the endogenous default
-# threshold ``\delta^*``.
+# in which the payoff from default is zero because of limited liability. At the endogenous
+# default threshold ``\delta^*``, the solution satisfies the value-matching condition
+# ``E(\delta^*)=0`` and the smooth-pasting condition ``E'(\delta^*)=0``.
 
 # ## Defining the model
 #
@@ -37,24 +38,24 @@ m = LelandModel()
 
 # ## Defining the grid
 #
-# We define the grid, a `NamedTuple` keyed by the state ``δ`` (the cash flow).
+# We define the grid, a `NamedTuple` keyed by the cash flow ``δ``.
 
 stategrid = (; δ = range(0, 0.2, step = 0.005))
 
 # ## Defining an initial guess
 #
-# We define the initial guess, a `NamedTuple` keyed by the unknown function ``E`` (equity value) —
-# one value per grid point, the value of the cash-flow claim net of the after-tax coupon, floored
-# at zero. This name (and its finite differences, such as `Eδ_up`) is what reappears in the
-# equation below.
+# We define the initial guess, a `NamedTuple` keyed by the value of equity ``E``, with one
+# value per grid point. We use the value of the cash flow net of the after-tax coupon,
+# floored at zero. The PDE function below refers to ``E`` and its finite differences by
+# these names (for instance, `Eδ_up`).
 
 guess = (; E = max.(stategrid[:δ] ./ (m.r - m.μ) .- (1 .- m.τ) .* m.C ./ m.r, 0.0))
 
 # ## Defining the PDE
 #
-# We now write the function encoding the HJB equation. Following the package convention, it
-# takes the current `state` (a grid point) and `u` (each unknown together with its
-# finite-difference derivatives there) and returns the time derivative of each unknown.
+# We now write the equation as a function. It takes the current grid point `state` and the
+# bundle `u` (each unknown and its finite-difference derivatives at that point), and it
+# returns the time derivative of each unknown.
 
 function (m::LelandModel)(state::NamedTuple, u::NamedTuple)
     (; r, μ, σ, C, τ) = m
@@ -69,9 +70,9 @@ end
 
 # ## Solving the model
 #
-# The stopping (default) region is imposed by passing zero as `lower_bound`: equity can never be
-# worth less than zero. We also pin the slope at the top boundary to that of a debt-free claim,
-# ``1/(r-\mu)``. With these in hand, `pdesolve` solves the variational inequality:
+# We impose the option to default by passing zero as `lower_bound`, since the value of
+# equity cannot be negative. We also set the slope at the top of the grid to that of a firm
+# without debt, ``1/(r-\mu)``:
 
 lower_bound = zeros(length(stategrid[:δ]))
 bc = (; Eδ = (0.0, 1 / (m.r - m.μ)))
@@ -79,24 +80,24 @@ result = pdesolve(m, stategrid, guess; lower_bound = lower_bound, bc = bc)
 
 # ## The solution
 #
-# Equity is worthless below an endogenous default threshold ``\delta^*`` and rises smoothly
-# above it. This stripped-down case has the familiar closed-form trigger. If ``\beta < 0`` is
+# Equity is worth zero below the default threshold ``\delta^*``, and its value rises
+# smoothly above it. In this model, the threshold has a closed form. Let ``\beta < 0`` be
 # the negative root of
 #
 # ```math
 # \tfrac12\sigma^2\beta(\beta-1) + \mu\beta - r = 0,
 # ```
 #
-# then
+# Then
 #
 # ```math
 # \delta^* =
 # \frac{\beta}{\beta-1}\,(r-\mu)\,\frac{(1-\tau)C}{r}.
 # ```
 #
-# The finite-difference solution recovers the same boundary up to grid resolution. In the plot,
-# the red dotted line is the closed-form trigger and the gray dashed line is the first grid
-# point where the variational-inequality solution lifts off from zero.
+# The numerical solution gives the same threshold, up to the spacing of the grid. In the
+# plot, the red dotted line is the closed form, and the gray dashed line is the first grid
+# point at which the value of equity is positive.
 
 δs = stategrid[:δ]
 E = result.solution.E

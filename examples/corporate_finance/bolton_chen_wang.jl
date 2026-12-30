@@ -1,18 +1,18 @@
 # # Bolton–Chen–Wang (2009): investment with costly external finance
 #
-# Bolton, Chen, and Wang build a unified theory of investment, financing, and cash management. A
-# firm faces **costly external finance**, so it hoards cash as a buffer against shocks. The single
-# state is the cash–capital ratio ``w``, and the unknown is firm value per unit of capital
-# ``v(w)`` — a generalized Tobin's ``q``. It solves the HJB equation
+# Bolton et al. (2009) study the investment, financing, and cash management of a firm that
+# faces **costly external finance**, and therefore holds cash as a buffer against shocks.
+# The single state is the cash–capital ratio ``w``, and the unknown is firm value per unit
+# of capital ``v(w)``. It solves the HJB equation
 #
 # ```math
 # r\,v(w) = \max_{i}\;(i-\delta)\bigl(v - w\,v'\bigr) + \bigl((r-\lambda)w + A - i - \tfrac{\theta}{2}i^2\bigr)v' + \tfrac{\sigma^2}{2}v'',
 # ```
 #
 # with optimal investment ``i = \tfrac{1}{\theta}\!\left(\tfrac{v}{v'} - w - 1\right)``. Two
-# endogenous boundaries close the model: a *payout* boundary, where the marginal value of cash
-# ``v'`` falls to one, and a *refinancing* boundary, where the firm issues equity at marginal cost
-# ``\gamma`` and fixed cost ``\phi``.
+# endogenous boundaries close the model. At the *payout* boundary, the marginal value of
+# cash ``v'`` falls to one. At the *refinancing* boundary, the firm issues equity at
+# marginal cost ``\gamma`` and fixed cost ``\phi``.
 
 # ## Defining the model
 #
@@ -21,6 +21,7 @@
 using EconPDEs, NLsolve, Plots
 
 Base.@kwdef struct BoltonChenWangModel
+  ## Baseline calibration of the 2009 working paper, in annual terms
   r::Float64 = 0.06       # risk-free rate
   δ::Float64 = 0.10       # depreciation rate of capital
   A::Float64 = 0.18       # productivity (expected profitability per unit capital)
@@ -38,27 +39,26 @@ m = BoltonChenWangModel()
 
 # ## Defining the grid
 #
-# We define the grid, a `NamedTuple` keyed by the state ``w`` (the cash–capital ratio).
+# We define the grid, a `NamedTuple` keyed by the cash–capital ratio ``w``.
 
 stategrid = (; w = range(0.0, 0.3, length = 100))
 
 # ## Defining an initial guess
 #
-# We define the initial guess, a `NamedTuple` keyed by the unknown function ``v`` — one value per
-# grid point, with firm value initialized to the cash ratio ``w`` itself. This name (and its finite
-# differences, such as `vw_up`) is what reappears in the equation below.
+# We define the initial guess, a `NamedTuple` keyed by the unknown ``v``, with one value per
+# grid point. We use the cash ratio ``w`` itself. The PDE function below refers to ``v`` and
+# its finite differences by these names (for instance, `vw_up`).
 
 guess = (; v = stategrid[:w])
 
 # ## Defining the PDE
 #
-# We now write the function encoding the HJB equation. Following the package convention, it takes
-# the current `state` (a grid point) and `u` — the local bundle holding the unknown and its
-# finite-difference derivatives there (`v`, `vw_up`, `vw_down`, `vww`) — and returns the time
-# derivative `vt`.
+# We now write the equation as a function. It takes the current grid point `state` and the
+# bundle `u` (each unknown and its finite-difference derivatives at that point), and it
+# returns the time derivative of each unknown.
 #
-# The cash drift ``\mu_w`` can point either way, so the marginal value of cash is upwinded:
-# forward (`vw_up`) where the drift is positive, backward (`vw_down`) where it is negative.
+# The drift of cash ``\mu_w`` can have either sign, so the derivative is upwinded: forward
+# (`vw_up`) where the drift is positive, and backward (`vw_down`) where it is negative.
 
 function (m::BoltonChenWangModel)(state::NamedTuple, u::NamedTuple)
   (; r, δ, A, σ, θ, λ) = m
@@ -80,15 +80,16 @@ end
 
 # ## Solving the model
 #
-# We first solve the HJB with guessed slopes for the marginal value of cash at the two boundaries.
+# We first solve the HJB equation with guesses for the marginal value of cash at the two
+# boundaries:
 
 result = pdesolve(m, stategrid, guess; bc = (; vw = (1.5, 1.0)))
 
-# The guessed slopes are only a starting point. We then use `NLsolve` to find the boundary slopes
-# that satisfy the value-matching and optimality conditions of Bolton–Chen–Wang (2009) — one for
-# refinancing (at ``w = 0`` the firm raises cash up to the ratio where its marginal value is
-# ``1+\gamma``) and one for payout (the marginal value of cash falls to ``1``, its minimum) — and
-# re-solve at the fixed point.
+# We then use `NLsolve` to find the two slopes that satisfy the boundary conditions of
+# Bolton et al. (2009). At the refinancing boundary ``w = 0``, the firm raises cash up to
+# the ratio at which its marginal value is ``1+\gamma``, and firm value before and after the
+# issuance must match. At the payout boundary, the marginal value of cash reaches its
+# minimum, one. We solve the equation again with these slopes:
 
 function f(m, x, stategrid, y)
   result = pdesolve(m, stategrid, y; bc = (; vw = (x[1], x[2])), verbose = false)
@@ -110,12 +111,11 @@ result = pdesolve(m, stategrid, guess; bc = (; vw = (newsol.zero[1], newsol.zero
 
 # ## The solution
 #
-# Firm value ``v(w)`` is increasing and concave in the cash–capital ratio: an extra dollar of
-# internal cash is worth more than one (``v'(w)>1``) because external finance is costly, and this
-# marginal value declines as the buffer grows. Investment ``i(w)`` rises with cash, so a cash-poor
-# firm underinvests — internal liquidity, not just fundamentals, drives real investment. Both
-# panels use the solution at the boundary slopes pinned down by `NLsolve`, up to the payout
-# boundary: beyond it, the firm pays out any extra cash.
+# Firm value ``v(w)`` is increasing and concave in the cash–capital ratio. An extra dollar
+# of cash is worth more than one dollar (``v'(w)>1``) because external finance is costly,
+# and this marginal value declines as the firm holds more cash. Investment ``i(w)`` rises
+# with cash, so a firm with little cash underinvests. Both panels stop at the payout
+# boundary, beyond which the firm pays out any extra cash.
 
 payout = argmin(result.saved.vw)
 ws = stategrid[:w][1:payout]

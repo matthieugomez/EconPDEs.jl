@@ -64,7 +64,7 @@ guess = (; p = 1 .+ stategrid[:w])
 # ``\mu_w = 0`` when the borrowing constraint binds.
 
 function (m::WangWangYangModel)(state::NamedTuple, u::NamedTuple)
-    (; μ, σ, r, ρ, γ, ψ, wmin, wmax) = m
+    (; μ, σ, r, ρ, γ, ψ, wmin) = m
     (; w) = state
     (; p, pw_up, pw_down, pww) = u
     mstar = r + ψ * (ρ - r)

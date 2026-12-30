@@ -7,7 +7,7 @@
 
 `EconPDEs.jl` solves nonlinear ODEs and PDEs that arise in economic models, especially Hamilton-Jacobi-Bellman equations.
 
-You specify three things: (i) the state space, (ii) an initial guess for the solution, and (iii) a function that returns the PDE residual at each grid point. The package handles the rest — it builds the finite-difference derivatives, applies upwind stencils, assembles the sparse Jacobian, and solves the system by pseudo-transient Newton iteration.
+You specify three things: (i) the state space, (ii) an initial guess for the solution, and (iii) a function that returns the PDE residual at each grid point. The package handles the rest — it builds the forward and backward finite-difference derivatives, assembles the sparse Jacobian, and solves the system by pseudo-transient Newton iteration.
 
 Use it for stationary or time-dependent HJBs on one or more state variables, with one or more value functions.
 
@@ -68,17 +68,17 @@ end
 
 # 4. Pass these three objects to `pdesolve`
 result = pdesolve(pde, grid, guess)
-# Solving for 1 unknown (v) on a 50-point grid
+# Solving for 1 unknown (v) on grid x = 50
 # Iter TimeStep Residual
 # ---- -------- --------
-#    1 1.00e+00 7.51e-02
-#    2 1.09e+01 4.45e-02
-#    3 1.85e+03 4.67e-04
-#    4 1.76e+08 1.22e-10
-# Converged after 4 time steps (63ms)
+#    1 1.00e+00 8.76e-01
+#    2 1.09e+01 4.15e-01
+#    3 1.85e+03 3.53e-03
+#    4 1.76e+08 2.11e-09
+# Converged after 4 time steps (76ms)
 # EconPDEResult
 #   solution:      v (50)
-#   residual_norm: 1.22e-10
+#   residual_norm: 2.11e-09
 #   converged:     true (tolerance 1.49e-08)
 ```
 Note that, in encoding the pde, we used the forward difference when the drift is positive, the backward one otherwise (upwinding).
@@ -98,7 +98,7 @@ function pde(state, u)
 end
 ```
 
-... as well as multiple value functions (i.e., coupled PDES). 
+... as well as multiple value functions (i.e., coupled PDEs). 
 ```julia
 grid = (; x = range(0.0, 1.0, length = 50))
 guess = (; v = zeros(length(grid.x)), w = zeros(length(grid.x)))

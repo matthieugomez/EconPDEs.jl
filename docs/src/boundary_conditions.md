@@ -2,9 +2,10 @@
 
 Finite-difference schemes need *ghost-node* values just outside the grid to construct some
 derivatives at the boundary: second derivatives whenever the state volatility is nonzero
-there, and first derivatives when the drift points toward the boundary. This page covers
-the default, the `bc` keyword, and the two boundary types that are really part of the
-economics — state constraints and free (optimal-stopping) boundaries.
+there, cross derivatives when the states are also correlated, and first derivatives when the
+drift points toward the boundary. This page covers the default, the `bc` keyword, and the two
+boundary types that are really part of the economics — state constraints and free
+(optimal-stopping) boundaries.
 
 ## The default: reflecting boundaries
 
@@ -31,7 +32,8 @@ pdesolve(pde, grid, guess; bc = (; va = (0.0, 1.0)))
 Scalars apply uniformly along the boundary; arrays matching the boundary slice are also
 accepted (e.g. in 2D, a vector giving one derivative per grid point of the other state).
 Entries may be given for any subset of (unknown, state) pairs; omitted pairs keep the
-reflecting default.
+reflecting default. These boundary derivatives enter the first, second, and cross derivatives
+of the unknown at the boundary.
 
 A degenerate boundary — where the diffusion vanishes and the drift points inward, like a
 square-root process at zero — needs no condition at all: the PDE at the boundary node only

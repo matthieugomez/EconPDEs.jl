@@ -6,7 +6,7 @@
 # the conditional variance of endowment growth.
 #
 # To my knowledge, no one has ever discussed such a model
-# --- one reason being that that it is hard to solve models on a 3D state grid.
+# --- one reason being that it is hard to solve models on a 3D state grid.
 # The example presents a helpful solution method: formulate the model in EconPDEs by treating the
 # interest rate and prices of risk as state-dependent unknown functions, and solve the
 # joint system in one continuation that marches the valuation equations backward in
@@ -29,7 +29,7 @@
 # one-dimensional model, substituting the equilibrium `r(V)` and `κ(V)` formulas directly
 # into the HJB can simplify the system. In higher-dimensional models with several prices
 # of risk, the same substitution makes the PDE operator much more nonlinear: prices affect
-# consumption volatilities, the wealth-share drift, upwind directions, and cross
+# consumption volatilities, the consumption-share drift, upwind directions, and cross
 # derivatives. Keeping prices as algebraic unknowns makes the system larger but cleaner:
 # optimization equations and market-clearing equations are solved simultaneously.
 #
@@ -99,19 +99,6 @@ function (model::GarleanuPanageasLongRunRiskModel)(state::NamedTuple, u::NamedTu
 
     pAx, pBx, ϕ1x, ϕ2x = u.pAx_up, u.pBx_up, u.ϕ1x_up, u.ϕ2x_up
     iter = 0
-    μx = 0.0
-    σxC = 0.0
-    σxM = 0.0
-    σxV = 0.0
-    σCA_C = 0.0
-    σCA_M = 0.0
-    σCA_V = 0.0
-    σCB_C = 0.0
-    σCB_M = 0.0
-    σCB_V = 0.0
-    κ2 = 0.0
-    mcA = 0.0
-    mcB = 0.0
     @label start
 
     Γ = 1 / (x / γA + (1 - x) / γB)
@@ -237,16 +224,8 @@ function (model::GarleanuPanageasLongRunRiskModel)(state::NamedTuple, u::NamedTu
     κMt = κM_implied - κM
     κVt = κV_implied - κV
 
-    return (; pAt, pBt, ϕ1t, ϕ2t, rt, κCt, κMt, κVt),
-           (; κ = sqrt(κ2), r_implied, κC_implied, κM_implied, κV_implied,
-              r_gap = rt, κC_gap = κCt, κM_gap = κMt, κV_gap = κVt,
-              pA_residual = pAt, pB_residual = pBt,
-              ϕ1_residual = ϕ1t, ϕ2_residual = ϕ2t,
-              μx, σx = sqrt(σx2), σxC, σxM, σxV)
+    return (; pAt, pBt, ϕ1t, ϕ2t, rt, κCt, κMt, κVt), (; κ = sqrt(κ2))
 end
-
-
-
 
 # Define the state grid and the initial guess for value functions and equilibrium price
 # functions.
@@ -303,7 +282,7 @@ guess = initialize_guess(m, stategrid)
 # backward, negative entries forward, and the magnitudes set relative speeds. Two
 # choices matter here.
 #
-# * Prices need damping. The feedback loop from the prices of risk to the wealth-share
+# * Prices need damping. The feedback loop from the prices of risk to the consumption-share
 #   volatility to the valuation-ratio volatilities and back to the implied prices of
 #   risk is strong (type-B agents are very risk averse), so undamped market clearing
 #   overshoots. `Δ = -1` moves each price halfway toward its implied value per step —

@@ -44,11 +44,6 @@ Base.@kwdef struct AchdouHanLasryLionsMollModel_RiskyAsset
     amax::Float64 = 300.0    # maximum wealth (grid upper bound)
 end
 
-function _merton_consumption_rate(m::AchdouHanLasryLionsMollModel_RiskyAsset)
-    prem = m.μR - m.r
-    return (m.ρ - m.r) / m.γ + m.r - (1 - m.γ) * prem^2 / (2 * m.γ^2 * m.σR^2)
-end
-
 # We solve the model at its default parameters:
 
 m = AchdouHanLasryLionsMollModel_RiskyAsset()
@@ -56,10 +51,10 @@ m = AchdouHanLasryLionsMollModel_RiskyAsset()
 # ## Defining the grid
 #
 # We define the grid, a `NamedTuple` keyed by income ``y`` and wealth ``a``. Income spans the bulk
-# of its ergodic (Gamma) distribution; wealth uses a curved grid, finer near the borrowing
+# of its ergodic (normal) distribution; wealth uses a curved grid, finer near the borrowing
 # constraint, where the constraint and the risky-share tilt create most of the curvature.
 
-distribution = Gamma(2 * m.κy * m.ybar / m.σy^2, m.σy^2 / (2 * m.κy))
+distribution = Normal(m.ybar, m.σy / sqrt(2 * m.κy))
 ys = collect(range(quantile(distribution, 0.001), quantile(distribution, 0.999), length = 5))
 as = m.amin .+ (m.amax - m.amin) .* collect(range(0.0, 1.0, length = 150)).^2
 stategrid = (; y = ys, a = as)
@@ -70,7 +65,8 @@ stategrid = (; y = ys, a = as)
 # value of consuming out of financial plus human wealth ``a + y/r``. These names (and the finite
 # differences of ``v``, such as `va_up`) are what reappear in the equation below.
 
-cshare = _merton_consumption_rate(m)
+## Merton consumption rate
+cshare = (m.ρ - m.r) / m.γ + m.r - (1 - m.γ) * (m.μR - m.r)^2 / (2 * m.γ^2 * m.σR^2)
 guess = (; v = [cshare^(-m.γ) * (a + y / m.r)^(1 - m.γ) / (1 - m.γ) for y in stategrid[:y], a in stategrid[:a]])
 
 # ## Defining the PDE
@@ -93,32 +89,26 @@ function (m::AchdouHanLasryLionsMollModel_RiskyAsset)(state::NamedTuple, u::Name
     μy = κy * (ybar - y)
     cash = y + r * a
     prem = μR - r
-    kmax = max(a - amin, 0.0)
+    kmax = a - amin
     ## Newton can try negative marginal values, so cap implied consumption instead of flooring derivatives.
-    cmax = max(100.0 * (y + r * max(a, 0.0)), sqrt(eps()))
-    cmin = sqrt(eps())
+    cmax = 100.0 * (y + r * max(a, 0.0))
 
     if (a ≈ amax)
-        va_tail = (isfinite(va_down) && va_down > 0.0) ? va_down : va_up
-        vaa = - m.γ * va_tail / a
+        ## homothetic tail in total wealth a + y / r
+        vaa = - γ * va_down / (a + y / r)
     end
 
     ## upwinding for income direction (easy because exogenous income drift)
     vy = (μy >= 0) ? vy_up : vy_down
 
     function policy_candidate(va_candidate)
-        c_candidate = va_candidate > 0.0 ? clamp(va_candidate^(-1 / γ), cmin, cmax) : cmax
-        ## First compare the two portfolio constraints, then add the Merton interior point if it
-        ## is well-defined. This keeps Newton's off-path trial values finite without hiding the FOC.
-        ## Portfolio Hamiltonian at the upper constraint.
-        H_kmax = prem * va_candidate * kmax + 0.5 * vaa * σR^2 * kmax^2
-        k_candidate = H_kmax > 0.0 ? kmax : 0.0
-        if va_candidate > 0.0 && vaa < 0.0
-            k_merton = clamp(-prem * va_candidate / (σR^2 * vaa), 0.0, kmax)
-            ## Compare the interior Merton point with the best constraint found above.
-            H_merton = prem * va_candidate * k_merton + 0.5 * vaa * σR^2 * k_merton^2
-            H_candidate = prem * va_candidate * k_candidate + 0.5 * vaa * σR^2 * k_candidate^2
-            k_candidate = H_merton >= H_candidate ? k_merton : k_candidate
+        c_candidate = va_candidate > 0.0 ? min(va_candidate^(-1 / γ), cmax) : cmax
+        if vaa < 0.0
+            ## Concave in k: the Merton point, clamped to the portfolio constraints, is optimal.
+            k_candidate = clamp(-prem * va_candidate / (σR^2 * vaa), 0.0, kmax)
+        else
+            ## Convex in k: one of the two portfolio constraints is optimal.
+            k_candidate = prem * va_candidate + 0.5 * vaa * σR^2 * kmax > 0.0 ? kmax : 0.0
         end
         μa_candidate = cash + prem * k_candidate - c_candidate
         return c_candidate, k_candidate, μa_candidate
@@ -140,66 +130,40 @@ function (m::AchdouHanLasryLionsMollModel_RiskyAsset)(state::NamedTuple, u::Name
             μa = μa_down
         else
             ## If the two candidates straddle zero OR drift is negative at minimum asset threshold
-            ## (i.e. borrowing constraint), then, we must have drift μa = 0. When the zero-drift
-            ## Hamiltonian is concave we solve its FOC by bisection; otherwise we compare endpoints.
-            k_hi = kmax
-            if prem < 0.0
-                k_hi = min(k_hi, max((cash - cmin) / (-prem), 0.0))
-            end
-
-            if k_hi == 0.0 || !(isfinite(cash) && isfinite(prem) && isfinite(vaa) && isfinite(σR))
-                k = 0.0
-            elseif vaa < 0.0 && σR > 0.0
-                dh0 = prem * max(cash, cmin)^(-γ)
-                dh1 = prem * max(cash + prem * k_hi, cmin)^(-γ) + vaa * σR^2 * k_hi
-                if isfinite(dh0) && isfinite(dh1)
-                    if dh0 <= 0.0
-                        k = 0.0
-                    elseif dh1 >= 0.0
-                        k = k_hi
-                    else
-                        lo, hi = 0.0, k_hi
-                        for _ in 1:40
-                            mid = (lo + hi) / 2.0
-                            dh = prem * max(cash + prem * mid, cmin)^(-γ) + vaa * σR^2 * mid
-                            if dh > 0.0
-                                lo = mid
-                            else
-                                hi = mid
-                            end
-                        end
-                        k = (lo + hi) / 2.0
-                    end
-                else
-                    k = 0.0
-                end
+            ## (i.e. borrowing constraint), then, we must have drift μa = 0, so c = cash + prem * k.
+            ## We solve the first-order condition for k by bisection on [0, kmax].
+            dh(k) = prem * (cash + prem * k)^(-γ) + vaa * σR^2 * k
+            if dh(kmax) >= 0.0
+                k = kmax
             else
-                c0 = max(cash, cmin)
-                c1 = max(cash + prem * k_hi, cmin)
-                h0 = c0^(1 - γ) / (1 - γ)
-                h1 = c1^(1 - γ) / (1 - γ) + 0.5 * vaa * σR^2 * k_hi^2
-                k = h1 > h0 ? k_hi : 0.0
+                lo, hi = 0.0, kmax
+                for _ in 1:40
+                    mid = (lo + hi) / 2.0
+                    if dh(mid) > 0.0
+                        lo = mid
+                    else
+                        hi = mid
+                    end
+                end
+                k = (lo + hi) / 2.0
             end
-            c = max(cash + prem * k, cmin)
+            c = cash + prem * k
             va = c^(-γ)
             μa = 0.0
         end
     end
     σa = k * σR
     vt = - (c^(1 - γ) / (1 - γ) + va * μa + 0.5 * vaa * σa^2 + vy * μy + 0.5 * vyy * σy^2 - ρ * v)
-    return (; vt), (; v, c, k, va, vaa, vy, y, a, μa)
+    return (; vt), (; c, k, μa)
 end
 
 # ## Solving the model
 #
-# With the grid, guess, and equation in hand, `pdesolve` solves the stationary system. The upper
-# derivative boundary is the homothetic Merton tail; this matters because the risky asset gives
-# wealth a nonzero diffusion near the top of the grid.
+# With the grid, guess, and equation in hand, `pdesolve` solves the stationary system. The
+# homothetic tail imposed at the top of the grid matters because the risky asset gives wealth a
+# nonzero diffusion there.
 
-bc = (; va = ((stategrid.y .+ m.r * m.amin).^(-m.γ),
-              fill(cshare^(-m.γ) * m.amax^(-m.γ), length(stategrid.y))))
-
-result = pdesolve(m, stategrid, guess; bc)
+result = pdesolve(m, stategrid, guess)
 
 # ## The solution
 #
@@ -223,6 +187,7 @@ plot(p1, p2; layout = (1, 2), size = (800, 300))
 
 # Consumption rises with both wealth and income (left); the saving rate (right) is highest for the
 # wealth-poor and turns negative as households approach their target wealth. On the portfolio side
-# (not shown), away from the constraint the household holds the Merton fraction
-# ``(\mu_R - r)/(\gamma\sigma_R^2)`` of wealth in the risky asset, and tilts toward the safe asset
-# near the constraint, where it cannot lever and labor-income risk crowds out financial risk-taking.
+# (not shown), away from the constraint the household holds roughly the Merton fraction
+# ``(\mu_R - r)/(\gamma\sigma_R^2)`` of its total wealth ``a + y/r`` in the risky asset. As a share of
+# financial wealth ``a``, this is more for poorer households: near the constraint, where they cannot
+# lever, they hold all of their wealth in the risky asset.

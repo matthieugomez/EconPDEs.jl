@@ -3,8 +3,10 @@
 # This asset-pricing model has **two** state variables — expected consumption growth ``\mu`` and
 # consumption variance ``v`` — and prices the aggregate consumption claim under Epstein–Zin
 # preferences, much like the long-run-risk model. Its distinctive feature is *concentrated
-# ownership*: only a limited set of active investors bears aggregate risk, and the equilibrium
-# active-capital share ``\alpha^\star`` is determined endogenously,
+# ownership*: active investors must hold a levered position ``\bar\alpha > 1`` in the risky asset,
+# for which firms pay them a fee equal to the productivity ``\lambda`` of active capital, while
+# passive investors choose their risky share freely. Because investors must be indifferent between
+# the two roles, the risky share of passive investors ``\alpha^\star`` is determined endogenously,
 #
 # ```math
 # \alpha^\star = \bar\alpha - \sqrt{\dfrac{\lambda\,\bar\alpha}{\tfrac12\,\gamma\,\bigl(\sigma_c^2 + \sigma_{p,\mu}^2 + \sigma_{p,v}^2\bigr)}},
@@ -32,8 +34,8 @@ Base.@kwdef struct HaddadModel
   νv::Float64 = 0.00472     # volatility loading of the v process
 
   ## active capital
-  αbar::Float64 = 1.2       # maximum active-capital share
-  λ::Float64 = 0.018        # cost of active participation (ownership friction)
+  αbar::Float64 = 1.2       # levered risky share required of active investors
+  λ::Float64 = 0.018        # productivity of active capital, equal to the fee paid to active investors
 
   ## utility parameters
   ρ::Float64 = 0.0132       # rate of time preference (discount rate)
@@ -98,15 +100,11 @@ function (m::HaddadModel)(state::NamedTuple, u::NamedTuple)
   σp2 = σp_Zμ^2 + σp_Zv^2
   μp = pμ / p * μμ + pv / p * μv + 0.5 * pμμ / p * σμ^2 + 0.5 * pvv / p * σv^2
 
-  ## market price of risk, with endogenous active-capital share α*
+  ## endogenous risky share α* of passive investors
   αstar = αbar - sqrt(λ * αbar / (0.5 * γ * (σc^2 + σp_Zμ^2 + σp_Zv^2)))
   αstar = clamp(αstar, 0.0, 1.0)
-  κ_Zc = αstar * γ * σc
-  κ_Zμ = (αstar - (1 / γ - 1) / (ψ - 1)) * γ * σp_Zμ
-  κ_Zv = (αstar - (1 / γ - 1) / (ψ - 1)) * γ * σp_Zv
-  κ2 = κ_Zc^2 + κ_Zμ^2 + κ_Zv^2
 
-  ## pricing equation for the price–consumption ratio (interest rate substituted out)
+  ## pricing equation for the price–consumption ratio (interest rate and prices of risk substituted out)
   pt = - p * (1 / p - ρ + (1 - 1 / ψ) * (μc - 0.5 * γ * σc^2 * (1 - (αstar - 1)^2)) + μp + (0.5 * (1 / ψ - γ) / (1 - 1 / ψ) + 0.5 * γ * (1 - 1 / ψ) * (αstar - 1)^2) * σp2)
   return (; pt)
 end
@@ -119,17 +117,18 @@ result = pdesolve(m, stategrid, guess)
 
 # ## The solution
 #
-# Holding one state fixed at its median, the price–consumption ratio rises with expected growth
-# ``\mu`` and falls with consumption variance ``v``. The growth effect reflects the elasticity of
-# intertemporal substitution (``\psi>1``): investors pay more for the claim when future growth is
-# high. The variance effect is the risk-premium channel — and here it is amplified, because only a
-# concentrated set of active owners bears aggregate risk, raising the effective price of risk
-# ``\alpha^\star\gamma\sigma`` and making valuations more sensitive to volatility than under full
-# risk sharing.
+# Holding one state fixed near its long-run mean, the price–consumption ratio rises with expected
+# growth ``\mu`` and falls with consumption variance ``v``. The growth effect reflects the elasticity
+# of intertemporal substitution (``\psi>1``): investors pay more for the claim when future growth is
+# high. The variance effect is the risk-premium channel. Because active owners bear more than their
+# share of aggregate risk, passive investors hold ``\alpha^\star < 1``, which lowers the price of
+# risk ``\alpha^\star\gamma\sigma``: valuations are higher than under full risk sharing
+# (``\alpha^\star = 1``), and at these parameters they fall by less between the lowest and the
+# highest variance on the grid.
 
 p = result.solution.p
-iμ = div(length(stategrid[:μ]), 2)
-iv = div(length(stategrid[:v]), 2)
+iμ = argmin(abs.(stategrid[:μ] .- m.μbar))
+iv = argmin(abs.(stategrid[:v] .- m.vbar))
 p1 = plot(stategrid[:μ], p[:, iv]; xlabel = "expected growth μ", ylabel = "price–consumption ratio p", legend = false)
 p2 = plot(stategrid[:v], p[iμ, :]; xlabel = "consumption variance v", ylabel = "price–consumption ratio p", legend = false)
 plot(p1, p2; layout = (1, 2), size = (800, 300))

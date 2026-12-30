@@ -35,69 +35,15 @@ asset drifts `μla` and `μha` as
 [saved objects](pde_function.md#Saving-intermediate-outputs), so that `pdesolve` saves
 them on the grid:
 
+```@setup infinitesimal_generators
+import EconPDEs
+include(joinpath(pkgdir(EconPDEs), "examples", "consumption_saving", "consumption_saving_two_income.jl"))
+```
+
 ```@example infinitesimal_generators
 using EconPDEs
 using InfinitesimalGenerators
 
-Base.@kwdef mutable struct AchdouHanLasryLionsMollModel_TwoStates # hide
-    yl::Float64 = 0.5 # hide
-    yh::Float64 = 1.5 # hide
-    λlh::Float64 = 0.2 # hide
-    λhl::Float64 = 0.2 # hide
-    r::Float64 = 0.03 # hide
-    ρ::Float64 = 0.04 # hide
-    γ::Float64 = 2.0 # hide
-    amin::Float64 = -yl / r # hide
-    amax::Float64 = 50.0 # hide
-end # hide
-function (m::AchdouHanLasryLionsMollModel_TwoStates)(state::NamedTuple, u::NamedTuple) # hide
-    (; yl, yh, λlh, λhl, r, ρ, γ, amin, amax) = m # hide
-    (; a) = state # hide
-    (; vl, vla_up, vla_down, vh, vha_up, vha_down) = u # hide
-    clmax = 100.0 * (yl + r * max(a, 0.0)) # hide
-    chmax = 100.0 * (yh + r * max(a, 0.0)) # hide
-    cl_up = vla_up > 0 ? min(vla_up^(-1 / γ), clmax) : clmax # hide
-    μla_up = yl + r * a - cl_up # hide
-    if μla_up >= 0.0 # hide
-        vla, cl, μla = vla_up, cl_up, μla_up # hide
-    else # hide
-        cl_down = vla_down > 0 ? min(vla_down^(-1 / γ), clmax) : clmax # hide
-        μla_down = yl + r * a - cl_down # hide
-        if μla_down <= 0.0 && a > amin # hide
-            vla, cl, μla = vla_down, cl_down, μla_down # hide
-        else # hide
-            cl = yl + r * a # hide
-            μla = 0.0 # hide
-            vla = cl^(-γ) # hide
-        end # hide
-    end # hide
-    vlt = -(cl^(1 - γ) / (1 - γ) + μla * vla + λlh * (vh - vl) - ρ * vl) # hide
-    ch_up = vha_up > 0 ? min(vha_up^(-1 / γ), chmax) : chmax # hide
-    μha_up = yh + r * a - ch_up # hide
-    if μha_up >= 0.0 # hide
-        vha, ch, μha = vha_up, ch_up, μha_up # hide
-    else # hide
-        ch_down = vha_down > 0 ? min(vha_down^(-1 / γ), chmax) : chmax # hide
-        μha_down = yh + r * a - ch_down # hide
-        if μha_down <= 0.0 && a > amin # hide
-            vha, ch, μha = vha_down, ch_down, μha_down # hide
-        else # hide
-            ch = yh + r * a # hide
-            μha = 0.0 # hide
-            vha = ch^(-γ) # hide
-        end # hide
-    end # hide
-    vht = -(ch^(1 - γ) / (1 - γ) + μha * vha + λhl * (vl - vh) - ρ * vh) # hide
-    return (; vlt, vht), (; cl, ch, μla, μha) # hide
-end # hide
-
-m = AchdouHanLasryLionsMollModel_TwoStates() # hide
-m.amin += 0.001 # hide
-stategrid = (; a = m.amin .+ range(0, (m.amax - m.amin)^(1 / 2), length = 200) .^ 2) # hide
-guess = (; # hide
-    vl = (m.ρ ./ m.γ .+ (1 .- 1 / m.γ) .* m.r)^(-m.γ) .* (stategrid[:a] .+ m.yl ./ m.r) .^ (1 - m.γ) ./ (1 - m.γ), # hide
-    vh = (m.ρ ./ m.γ .+ (1 .- m.γ) .* m.r)^(-m.γ) .* (stategrid[:a] .+ m.yh ./ m.r) .^ (1 - m.γ) ./ (1 - m.γ), # hide
-) # hide
 result = pdesolve(m, stategrid, guess; verbose = false)
 @assert result.residual_norm <= 1e-6 # hide
 
@@ -226,9 +172,10 @@ nothing # hide
 ```
 
 [`finiteschemesolve`](api.md) is the nonlinear solver underneath `pdesolve`: it takes a
-function that fills in the time derivative ``\dot y = F(y)`` of the stacked system — here
-`y` is the matrix whose columns are the two value functions — and finds the zero of ``F``
-by Newton's method with pseudo-transient continuation, the algorithm described in
+function that fills in the time derivative of the stacked system, with the same sign as in
+`pdesolve` (`vt = -(RHS - ρv)`) — here `y` is the matrix whose columns are the two value
+functions — and finds the `y` at which it is zero by Newton's method with pseudo-transient
+continuation, the algorithm described in
 [How `pdesolve` finds the solution](solver.md#How-pdesolve-finds-the-solution). Called on
 the hand-written residual, it converges to the same fixed point as the `pdesolve` version:
 

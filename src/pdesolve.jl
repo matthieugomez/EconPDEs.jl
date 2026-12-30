@@ -29,9 +29,10 @@ state grid with any positive number of state variables.
       at that point (e.g. `v`, `vk_up`, `vk_down`, `vkk`, …),
     - `out` is a `NamedTuple` with one time derivative per unknown (e.g. `(; vt)`).
   `pde` may also return a second `NamedTuple` of objects to save on the grid; these are
-  returned in `result.saved`.
-* `grid`: a `NamedTuple` (or `OrderedDict`) mapping each state variable name to an
-  `AbstractVector` (its grid), e.g. `(; k = range(...))`.
+  returned in `result.saved`. In a time-dependent problem, a third positional argument
+  always receives the time, even if it has a default value.
+* `grid`: a `NamedTuple` (or `OrderedDict`) mapping each state variable name to a strictly
+  increasing `AbstractVector` (its grid), e.g. `(; k = range(...))`.
 * `guess`: a `NamedTuple` (or `OrderedDict`) mapping each unknown name to an array of initial
   values with the same shape as the grid. For a time-dependent problem, it is the terminal
   value at `τs[end]`.
@@ -54,7 +55,8 @@ state grid with any positive number of state variables.
 * `alg = :newton`: NLsolve method used for each nonlinear solve; `:trust_region` is also
   supported. To use a NonlinearSolve.jl algorithm instead, load NonlinearSolve and pass
   an algorithm object, for example `alg = NonlinearSolve.TrustRegion()`.
-* `abstol`: convergence tolerance on the residual. Defaults to `sqrt(eps())`.
+* `abstol`: convergence tolerance on the residual norm, the largest residual (in absolute
+  value) across grid points and unknowns. Defaults to `sqrt(eps())`.
 * `maxiters`: maximum number of pseudo-transient iterations. Defaults to 100.
 * `Δ`: initial pseudo-transient time step for stationary problems. Defaults to `1.0`;
   pass `Δ = Inf` to solve the stationary residual in one nonlinear solve, with no
@@ -78,9 +80,11 @@ state grid with any positive number of state variables.
   for a one-shot `Δ = Inf` solve).
 * Further stationary solver knobs (`scale`, `minΔ`, `maxΔ`, `max_residual_growth`) are
   forwarded to [`finiteschemesolve`](@ref). Further inner-solve knobs (`inner_maxiters`,
-  `inner_abstol`, `inner_verbose`) are also accepted for time-dependent problems.
+  `inner_abstol`, `inner_verbose`) are also accepted for time-dependent problems, where
+  they default to `maxiters`, `abstol`, and `false`.
 * `check_monotonicity`: if true, warn when the assembled residual Jacobian has same-variable
-  spatial off-diagonal entries with the wrong monotonicity sign. Defaults to false. A flipped
+  spatial off-diagonal entries with the wrong monotonicity sign, given the direction of the
+  unknown's `Δ`. Algebraic equations are not checked. Defaults to false. A flipped
   relaxation direction — a residual-Jacobian diagonal opposite in sign to the unknown's
   pseudo-time step at every grid point, e.g. returning `RHS - ρv` instead of `-(RHS - ρv)`
   with a positive `Δ` — is detected per unknown and warned about regardless of this option
@@ -90,8 +94,10 @@ state grid with any positive number of state variables.
 
 Returns an `EconPDEResult` with fields `solution` (a `NamedTuple` with the solved unknowns),
 `residual_norm`, and `saved` (a `NamedTuple` with the saved objects, together with the solved
-unknowns, or an empty `NamedTuple` if the PDE saves nothing). `result.converged` reports
-whether the residual met the tolerance (across all times, for a time-dependent problem).
+unknowns, or an empty `NamedTuple` if the PDE saves nothing). For a time-dependent problem,
+`residual_norm[i]` is the residual of the implicit step that solves for time `τs[i]` (zero at
+the terminal time, which is given). `result.converged` reports whether the residual met the
+tolerance (across all times, for a time-dependent problem).
 """
 function pdesolve(pde, @nospecialize(grid), @nospecialize(guess), τs::Union{Nothing, AbstractVector} = nothing; is_algebraic = nothing, bc = nothing, lower_bound = nothing, upper_bound = nothing, abstol = sqrt(eps()), verbose = true, warn = true, alg = :newton, maxiters = 100, check_monotonicity = false, monotonicity_tol = 1e-6, monotonicity_max_warnings = 5, kwargs...)
     _reject_removed_solver_keywords(kwargs)
@@ -99,7 +105,8 @@ function pdesolve(pde, @nospecialize(grid), @nospecialize(guess), τs::Union{Not
     # `grid`, `guess`, `is_algebraic`, and `bc` may be passed either as an OrderedDict or as a
     # NamedTuple. Normalize to a NamedTuple so everything below runs on one uniform representation.
     grid = _asnamedtuple(grid)
-    guess = _asnamedtuple(guess)
+    # The solver works in floating point, even when the guess is an array of integers.
+    guess = map(v -> Float64.(v), _asnamedtuple(guess))
     _check_generated_names(collect(keys(grid)), collect(keys(guess)))
     stategrid = StateGrid(grid)
     S = size(stategrid)
@@ -116,7 +123,7 @@ function pdesolve(pde, @nospecialize(grid), @nospecialize(guess), τs::Union{Not
     upper_bound_array = _bound_array(upper_bound, guess, Inf, :upper_bound)
     # create sparsity pattern and its coloring (closed-form, from the stencil structure)
     jac_prototype = sparse_jacobian(stategrid, guess)
-    colorvec = jac_prototype === nothing ? nothing : stencil_colors(S, length(guess))
+    colorvec = stencil_colors(S, length(guess))
     # the sign-convention check runs by default; the stencil (monotonicity) warnings are opt-in
     monotonicity_check = MonotonicityChecker(stategrid, guess; tol = monotonicity_tol, max_warnings = monotonicity_max_warnings, check_stencils = check_monotonicity)
     if τs === nothing
@@ -142,11 +149,10 @@ function _solve_stationary(pde, stategrid::StateGrid, @nospecialize(guess), gues
     ynames = tuple(keys(guess)...)
     solutionnames = Val(ynames)
     saved = _init_saved(pde, stategrid, solutionnames, ynames, guess_array, bc_array)
-    _check_initial_residual(pde, stategrid, solutionnames, ynames, guess_array, bc_array, "the initial guess")
+    _check_initial_residual(pde, stategrid, solutionnames, ynames, guess_array, bc_array, lower_bound_array, upper_bound_array, "the initial guess")
     verbose && println("Solving for ", _problem_description(guess, stategrid))
     residual! = (ydot, yvec) -> pde!(pde, stategrid, solutionnames, ydot, yvec, bc_array, size(guess_array))
-    G! = jac_prototype === nothing ? residual! : ResidualWrapper(residual!)
-    y_array, residual_norm = finiteschemesolve(G!, vec(guess_array); is_algebraic = vec(is_algebraic_array), jac_prototype = jac_prototype, colorvec = colorvec, lower_bound = vec(lower_bound_array), upper_bound = vec(upper_bound_array), abstol = abstol, verbose = verbose, warn = warn, alg = alg, maxiters = maxiters, monotonicity_check = monotonicity_check, kwargs...)
+    y_array, residual_norm = finiteschemesolve(ResidualWrapper(residual!), vec(guess_array); is_algebraic = vec(is_algebraic_array), jac_prototype = jac_prototype, colorvec = colorvec, lower_bound = vec(lower_bound_array), upper_bound = vec(upper_bound_array), abstol = abstol, verbose = verbose, warn = warn, alg = alg, maxiters = maxiters, monotonicity_check = monotonicity_check, kwargs...)
     y_array = reshape(y_array, size(guess_array)...)
     # split the concatenated solution array back into one named array per unknown
     solution = NamedTuple{ynames}(ntuple(k -> collect(selectdim(y_array, ndims(y_array), k)), length(ynames)))
@@ -169,9 +175,9 @@ function _solve_backward(pde, stategrid::StateGrid, @nospecialize(guess), τs, g
     # one array per unknown, with a trailing time dimension: solution.v[.., i] is the value at τs[i]
     solution = NamedTuple{ynames}(ntuple(_ -> Array{Float64}(undef, S..., length(τs)), length(ynames)))
     # the PDE function may or may not take a time argument; check once, not at every time step
-    has_time = _pde_has_time_argument(pde, stategrid, solutionnames, guess_array, bc_array, τs[end])
+    has_time = _pde_has_time_argument(pde, stategrid, solutionnames, guess_array, bc_array, τs[end]; warn = warn)
     pde_terminal = has_time ? ((state, u) -> pde(state, u, τs[end])) : pde
-    _check_initial_residual(pde_terminal, stategrid, solutionnames, ynames, guess_array, bc_array, "the terminal condition (τ = $(τs[end]))")
+    _check_initial_residual(pde_terminal, stategrid, solutionnames, ynames, guess_array, bc_array, lower_bound_array, upper_bound_array, "the terminal condition (τ = $(τs[end]))")
     # scratch arrays on the state grid, refilled at each time and copied into the time slices
     saved_scratch = _init_saved(pde_terminal, stategrid, solutionnames, ynames, guess_array, bc_array)
     if saved_scratch === nothing
@@ -180,7 +186,11 @@ function _solve_backward(pde, stategrid::StateGrid, @nospecialize(guess), τs, g
         saved = merge(solution, map(_ -> Array{Float64}(undef, S..., length(τs)), saved_scratch))
     end
     y_array = guess_array
+    # residual_norms[i] is the residual of the implicit step that solves for the time τs[i];
+    # the terminal time is given, not solved for, so its entry stays at zero
     residual_norms = zeros(length(τs))
+    # each step is solved to `inner_abstol`, so do not hold it to a tighter tolerance
+    tolerance = max(abstol, inner_abstol)
     # the sparsity pattern is fixed, so build the coloring and Jacobian cache once
     # rather than inside every backward time step
     J0c, fdcache = _sparse_fd_setup(jac_prototype, vec(guess_array), colorvec)
@@ -202,26 +212,27 @@ function _solve_backward(pde, stategrid::StateGrid, @nospecialize(guess), τs, g
             end
         end
         if iτ > 1
-            residual! = (ydot, yvec) -> pde!(pde_onestep, stategrid, solutionnames, ydot, yvec, bc_array, size(guess_array))
-            G! = J0c === nothing ? residual! : ResidualWrapper(residual!)
-            y_array, residual_norms[iτ] = implicit_timestep(G!, vec(y_array), τs[iτ] - τs[iτ-1]; is_algebraic = vec(is_algebraic_array), verbose = inner_verbose, maxiters = inner_maxiters, alg = alg, jac_prototype = J0c, fdcache = fdcache, lower_bound = vec(lower_bound_array), upper_bound = vec(upper_bound_array), abstol = inner_abstol, monotonicity_check = monotonicity_check, kwargs...)
+            # the step is implicit: it evaluates the equation at the time it solves for
+            pde_implicit = has_time ? ((state, u) -> pde(state, u, τs[iτ-1])) : pde
+            residual! = (ydot, yvec) -> pde!(pde_implicit, stategrid, solutionnames, ydot, yvec, bc_array, size(guess_array))
+            y_array, residual_norms[iτ-1] = implicit_timestep(ResidualWrapper(residual!), vec(y_array), τs[iτ] - τs[iτ-1]; is_algebraic = vec(is_algebraic_array), verbose = inner_verbose, maxiters = inner_maxiters, alg = alg, jac_prototype = J0c, fdcache = fdcache, lower_bound = vec(lower_bound_array), upper_bound = vec(upper_bound_array), abstol = inner_abstol, monotonicity_check = monotonicity_check, kwargs...)
             if verbose
-                @printf "%8g %8.2e\n" τs[iτ-1] residual_norms[iτ]
+                @printf "%8g %8.2e\n" τs[iτ-1] residual_norms[iτ-1]
             end
             # an unconverged step would otherwise be silently accepted and propagated
             # to all earlier times; `!(x <= tol)` also catches a NaN residual
-            if warn && !(residual_norms[iτ] <= abstol)
-                if isnan(residual_norms[iτ])
-                    @warn "the implicit time step at τ = $(τs[iτ-1]) failed: the PDE function returned NaN during the solve; the solution at this and earlier times may be inaccurate — try a finer time grid, and check the PDE for divisions by zero or logs/sqrt of nonpositive numbers"
+            if warn && !(residual_norms[iτ-1] <= tolerance)
+                if isnan(residual_norms[iτ-1])
+                    @warn "the implicit time step at τ = $(τs[iτ-1]) failed: the PDE function returned NaN or Inf, or threw a `DomainError`, during the solve; the solution at this and earlier times may be inaccurate — try a finer time grid, and check the PDE for divisions by zero, or logs and fractional powers of nonpositive numbers"
                 else
-                    @warn "the implicit time step at τ = $(τs[iτ-1]) did not converge (residual norm: $(@sprintf("%.2e", residual_norms[iτ]))); the solution at this and earlier times may be inaccurate — try a finer time grid or more `inner_maxiters`"
+                    @warn "the implicit time step at τ = $(τs[iτ-1]) did not converge (residual norm: $(@sprintf("%.2e", residual_norms[iτ-1]))); the solution at this and earlier times may be inaccurate — try a finer time grid or more `inner_maxiters`"
                 end
             end
             y_array = reshape(y_array, size(guess_array)...)
         end
     end
     if verbose
-        nfailed = count(iτ -> !(residual_norms[iτ] <= abstol), 2:length(τs))
+        nfailed = count(x -> !(x <= tolerance), residual_norms)
         elapsed = time() - tstart
         # Format fast solves in milliseconds so they do not display as "0.0s".
         elapsed_text = elapsed < 1 ? @sprintf("%.0fms", 1000 * elapsed) : @sprintf("%.1fs", elapsed)
@@ -231,29 +242,31 @@ function _solve_backward(pde, stategrid::StateGrid, @nospecialize(guess), τs, g
             @printf "Completed %d time steps (%s): %d steps did not converge\n" (length(τs) - 1) elapsed_text nfailed
         end
     end
-    return EconPDEResult(solution, residual_norms, saved, abstol)
+    return EconPDEResult(solution, residual_norms, saved, tolerance)
 end
 
-# Evaluate the residual once at the starting point and, if any time derivative is NaN,
-# report it in the user's own vocabulary — which equation, at how many grid points, at
+# Evaluate the residual once at the starting point and, if any time derivative is NaN or
+# Inf, report it in the user's own vocabulary — which equation, at how many grid points, at
 # which state values — instead of letting the lower-level solver fail with a message
-# about the assembled residual `G!` (or NLsolve fail with raw equation indices).
-function _check_initial_residual(pde, stategrid::StateGrid, solutionnames, ynames, y_array::AbstractArray, bc_array::AbstractArray, description::String)
+# about the assembled residual `G!` (or NLsolve fail with raw equation indices). With
+# bounds, an infinite time derivative is harmless where the bound binds.
+function _check_initial_residual(pde, stategrid::StateGrid, solutionnames, ynames, y_array::AbstractArray, bc_array, lower_bound_array, upper_bound_array, description::String)
     ydot_array = similar(y_array, Float64)
     pde!(pde, stategrid, solutionnames, ydot_array, y_array, bc_array)
-    any(isnan, ydot_array) || return nothing
+    _apply_minmax_mcp_residual!(ydot_array, y_array, lower_bound_array, upper_bound_array)
+    all(isfinite, ydot_array) && return nothing
     io = IOBuffer()
-    print(io, "the PDE function returns NaN at ", description, ":")
+    print(io, "the PDE function returns NaN or Inf at ", description, ":")
     N = ndims(stategrid)
     for (k, name) in enumerate(ynames)
         slice = selectdim(ydot_array, N + 1, k)
-        n = count(isnan, slice)
+        n = count(!isfinite, slice)
         n == 0 && continue
-        I = CartesianIndices(size(slice))[findfirst(isnan, slice)]
+        I = CartesianIndices(size(slice))[findfirst(!isfinite, slice)]
         state = join((_format_state_value(s, stategrid.x[d][I[d]]) for (d, s) in enumerate(keys(stategrid.x))), ", ")
-        print(io, "\n  `", Symbol(name, :t), "` is NaN at ", n, " of ", length(slice), " grid points, e.g. at (", state, ")")
+        print(io, "\n  `", Symbol(name, :t), "` is ", slice[I], " at ", n, " of ", length(slice), " grid points, e.g. at (", state, ")")
     end
-    print(io, "\nCheck the PDE function at these states — common causes are a division by zero or a log/sqrt/power of a nonpositive number, often at a grid boundary or where the initial guess leaves the function's domain.")
+    print(io, "\nCheck the PDE function at these states — common causes are a division by zero, or the log or a negative power of zero, often at a grid boundary or where the initial guess is flat.")
     throw(ArgumentError(String(take!(io))))
 end
 
@@ -290,12 +303,17 @@ function _check_time_grid(τs)
     return nothing
 end
 
-function _pde_has_time_argument(pde, stategrid::StateGrid, solutionnames, y_array::AbstractArray, bc_array::AbstractArray, t)
+function _pde_has_time_argument(pde, stategrid::StateGrid, solutionnames, y_array::AbstractArray, bc_array, t; warn = true)
     i0 = first(eachindex(stategrid))
     state = stategrid[i0]
     derivatives = differentiate(solutionnames, stategrid, y_array, i0, bc_array)
-    applicable(pde, state, derivatives, t) && return true
-    applicable(pde, state, derivatives) && return false
+    if applicable(pde, state, derivatives, t)
+        # An optional third argument is ambiguous: it could be the time or a parameter.
+        warn && applicable(pde, state, derivatives) && @warn "the PDE function accepts both `(state, u)` and `(state, u, t)`: its third argument is set to the time. If that argument is not the time, pass a two-argument function instead, e.g. `(state, u) -> pde(state, u)`." maxlog = 1
+        return true
+    elseif applicable(pde, state, derivatives)
+        return false
+    end
     throw(ArgumentError("the PDE function must accept either `(state, u)` or `(state, u, t)` at the supplied grid and time types"))
 end
 
@@ -350,23 +368,25 @@ function _algebraic_array(value, S, name)
 end
 
 function _bc_array(bc, guess, grid)
-    # Default reflecting boundaries: zero derivative for every (unknown, state) pair.
-    bc === nothing && return zeros(size(first(values(guess)))..., length(guess))
+    # One array of boundary derivatives per unknown (second-to-last dimension) and state (last
+    # dimension): states cannot share one, because they overlap at the corners of the grid.
+    # `nothing` stands for reflecting boundaries: zero derivative for every such pair.
+    bc === nothing && return nothing
     bc = _asnamedtuple(bc)
     keys_grid = collect(keys(grid))
     valid = [Symbol(yname, s) for yname in keys(guess) for s in keys_grid]
     for key in keys(bc)
         key in valid || throw(ArgumentError("unknown `bc` entry `$key`: valid entries are $(valid), i.e. Symbol(unknown, state)"))
     end
-    out = zeros(size(first(values(guess)))..., length(guess))
+    out = zeros(size(first(values(guess)))..., length(guess), length(grid))
     for (k, yname) in enumerate(keys(guess))
-        bck = selectdim(out, ndims(out), k)
         for (d, s) in enumerate(keys_grid)
             key = Symbol(yname, s)
             # entries may be given for any subset of (unknown, state) pairs;
             # omitted pairs keep the reflecting default (zero boundary derivative)
             haskey(bc, key) || continue
             lo, hi = bc[key]
+            bck = selectdim(selectdim(out, ndims(out), d), ndims(out) - 1, k)
             selectdim(bck, d, 1) .= lo
             selectdim(bck, d, size(bck, d)) .= hi
         end
@@ -435,7 +455,7 @@ end
 
 # Call the PDE function once at the first grid point to learn whether it returns a second
 # NamedTuple of objects to save on the grid; if so, allocate one array per saved object.
-function _init_saved(pde, stategrid::StateGrid, solutionnames, ynames, y_array::AbstractArray, bc_array::AbstractArray)
+function _init_saved(pde, stategrid::StateGrid, solutionnames, ynames, y_array::AbstractArray, bc_array)
     i0 = first(eachindex(stategrid))
     derivatives = differentiate(solutionnames, stategrid, y_array, i0, bc_array)
     result = pde(stategrid[i0], derivatives)
@@ -461,25 +481,27 @@ function _check_residual_names(residual::NamedTuple, ynames)
     return nothing
 end
 
-# evaluate the PDE function on the whole grid and record its saved objects
-function _fill_saved!(@nospecialize(saved), pde, stategrid::StateGrid, solutionnames, y_array::AbstractArray, bc_array::AbstractArray)
+# evaluate the PDE function on the whole grid and record its saved objects, matched by name:
+# branches of the PDE function may return them in different orders. `saved` is not specialized
+# on, because compilation then takes minutes with a dozen saved objects.
+function _fill_saved!(@nospecialize(saved), pde, stategrid::StateGrid, solutionnames, y_array::AbstractArray, bc_array)
     for i in eachindex(stategrid)
         solution = differentiate(solutionnames, stategrid, y_array, i, bc_array)
         outi = pde(stategrid[i], solution)[2]
-        for (k, v) in zip(values(saved), values(outi))
-            k[i] = v
+        for name in keys(saved)
+            saved[name][i] = outi[name]
         end
     end
 end
 
 # create pde! that accepts and returns AbstractVector rather than AbstractArrays
-function pde!(pde, stategrid::StateGrid, solutionnames, ydot::AbstractVector, y::AbstractVector, bc_array::AbstractArray, ysize::NTuple)
+function pde!(pde, stategrid::StateGrid, solutionnames, ydot::AbstractVector, y::AbstractVector, bc_array, ysize::NTuple)
     y_array = reshape(y, ysize...)
     ydot_array = reshape(ydot, ysize...)
     vec(pde!(pde, stategrid, solutionnames, ydot_array, y_array, bc_array))
 end
 
-function pde!(pde, stategrid::StateGrid, solutionnames, ydot_array::AbstractArray, y_array::AbstractArray, bc_array::AbstractArray)
+function pde!(pde, stategrid::StateGrid, solutionnames, ydot_array::AbstractArray, y_array::AbstractArray, bc_array)
     for i in eachindex(stategrid)
         solution = differentiate(solutionnames, stategrid, y_array, i, bc_array)
         outi = pde(stategrid[i], solution)

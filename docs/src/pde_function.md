@@ -10,9 +10,9 @@ action on a first model.
 
 ## Grids and guesses
 
-The state grid is a `NamedTuple` mapping each state variable to an `AbstractVector`; the
-guess is a `NamedTuple` mapping each unknown function to an array of starting values with
-the same shape as the grid:
+The state grid is a `NamedTuple` mapping each state variable to a strictly increasing
+`AbstractVector`; the guess is a `NamedTuple` mapping each unknown function to an array of
+starting values with the same shape as the grid:
 
 ```julia
 stategrid = (; y = range(0.5, 1.5, length = 10), a = range(0.0, 100.0, length = 500))
@@ -128,14 +128,15 @@ array with the same shape as the grid, available in `result.saved`.
 `pdesolve` returns an [`EconPDEResult`](api.md) with three fields:
 
 - `solution`: the solved unknowns, a `NamedTuple` of arrays (`result.solution.v`);
-- `residual_norm`: the norm of the residual at the solution — check it is small before
-  using the output;
+- `residual_norm`: the largest residual (in absolute value) at the solution — check it is
+  small before using the output;
 - `saved`: the saved objects, together with the solved unknowns for convenience, or an
   empty `NamedTuple` if the PDE saves nothing.
 
 For a time-dependent problem each array gains a trailing time dimension
 (`result.solution.v[.., i]` is the solution at time `τs[i]`), and `residual_norm` is a
-vector of residual norms.
+vector with one residual norm per time (zero at the terminal time, where the solution is
+given).
 
 ## Upwinding
 
@@ -163,7 +164,7 @@ positive), which is why `vkk` comes in only one flavor.
 Monotonicity also has a probabilistic reading: a monotone scheme is exactly one whose
 discretized operator is a valid Markov generator, with non-negative jump rates to
 neighboring grid points. That is the condition under which
-[InfinitesimalGenerators.jl](https://matthieugomez.github.io/InfinitesimalGenerators.jl/dev/univariate/)
+[InfinitesimalGenerators.jl](https://matthieugomez.github.io/InfinitesimalGenerators.jl/dev/processes/)
 turns the same discretization into a Markov chain — and why an upwinded solution hands off
 exactly to its [distributions and expectations](infinitesimal_generators.md).
 

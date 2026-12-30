@@ -2,8 +2,8 @@
 
 `EconPDEs.jl` solves nonlinear ODEs and PDEs that arise in economic models, especially
 Hamilton–Jacobi–Bellman equations. You write the local equation; the package supplies the
-finite-difference derivatives, upwinding, sparse Jacobians, and pseudo-transient Newton
-iteration.
+forward and backward finite-difference derivatives, sparse Jacobians, and pseudo-transient
+Newton iteration.
 
 Repository: [github.com/matthieugomez/EconPDEs.jl](https://github.com/matthieugomez/EconPDEs.jl)
 

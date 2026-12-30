@@ -10,12 +10,15 @@ time-dependent equation such as
 ```
 
 After choosing a state grid, the values of `V` on the grid are stacked into a vector `y`.
-Finite differences approximate `V_x` and `V_{xx}`. Evaluating the user's equation at every
+Finite differences approximate `V_x` and `V_{xx}`. Evaluating this equation at every
 grid point gives a vector field
 
 ```math
 \dot y = F(y).
 ```
+
+Time here is time-to-go, so ``F`` is `RHS - ρv`. The PDE function returns the derivative with
+respect to calendar time instead, which has the opposite sign: `vt = -(RHS - ρv)`.
 
 For a stationary problem, the goal is simply
 
@@ -49,10 +52,17 @@ residual ``F(y) = 0``. The outer continuation loop in step 3 starts cautiously a
 
 1. Starting from the guess, solve one implicit step of size `Δ`.
 2. If the inner solve converges, accept the step; grow `Δ` when the residual falls, and shrink it when the residual rises.
-3. If the inner solve fails, reject the step, shrink `Δ` by 10, and retry. The next step
+3. If the inner solve fails, or if the residual grows by more than a factor
+   `max_residual_growth`, reject the step, shrink `Δ` by 10, and retry. The next step
    is capped at half the failed `Δ`, so a `Δ` that just failed is not immediately retried;
    the cap relaxes with each subsequent accepted step.
 4. Stop when the residual norm falls below `abstol`.
+
+The residual norm in step 4 is the largest residual (in absolute value) across grid points and
+unknowns, so that no equation is left unsolved; this is also the norm that is printed and
+returned. Steps 2 and 3 use the root mean square of the residual instead, because the largest
+residual can rise at a single grid point while the solution improves everywhere else. With
+`lower_bound` or `upper_bound`, an equation whose bound binds counts as solved.
 
 This adaptive scheme is *pseudo-transient continuation*, imported from computational fluid
 dynamics; formal convergence conditions are given in
@@ -66,22 +76,25 @@ example gallery):
 Solving for 1 unknown (p) on grid s = 998
 Iter TimeStep Residual
 ---- -------- --------
-   1 1.00e+00 2.51e-02
-   2 1.12e+01 1.21e-02
-   3 2.33e+03 8.01e-05
-   4 3.50e+08 3.45e-12
-Converged after 4 time steps (4ms)
+   1 1.00e+00 1.00e+00
+   2 1.12e+01 8.95e-01
+   3 2.32e+03 1.03e-02
+   4 3.49e+08 5.29e-10
+Converged after 4 time steps (91ms)
 ```
 
 `TimeStep` is the current `Δ` and `Residual` the norm of the stationary residual at the
-accepted step. A step is kept even when its residual rises; the next `Δ` then shrinks
-(it grows when the residual falls). A `✗` in place of the residual means the inner
-nonlinear solve **failed** at that `Δ`: no step is taken, so there is no residual to
-show, and the step is retried with `Δ/10` — the unusual causes, the model returned `NaN`
-or a singular Jacobian, are flagged in parentheses:
+accepted step. A step is kept even when its residual rises (by no more than a factor
+`max_residual_growth`); the next `Δ` then shrinks (it grows when the residual falls). A `✗`
+in place of the residual means that the step was **rejected**: no step is taken, so there is
+no residual to show, and the step is retried with `Δ/10`. Usually, the inner nonlinear solve
+failed at that `Δ`; the other causes — the model returned `NaN` or left its domain (e.g. the
+log of a negative number), a singular Jacobian, a residual that grew too much — are flagged
+in parentheses. For example, in two different solves:
 
 ```
-   2 1.04e+01        ✗
+   3 1.03e+04        ✗
+   6 4.21e+00        ✗ (residual grew 14.5× > max_residual_growth)
 ```
 
 Healthy solves show `Δ` growing geometrically and the residual collapsing in the last
@@ -95,8 +108,8 @@ Either way, the returned result records whether the solve converged:
 ```
 julia> result
 EconPDEResult
-  zero:          p (998)
-  residual_norm: 3.45e-12
+  solution:      p (998)
+  residual_norm: 5.29e-10
   converged:     true (tolerance 1.49e-08)
 ```
 
@@ -157,7 +170,7 @@ Given an inner iterate ``W_k``, Newton computes the residual and Jacobian, solve
 D R_\Delta(W_k)\, \delta_k = -R_\Delta(W_k),
 ```
 
-and updates ``W_{k+1}=W_k+\delta_k``, with safeguards when needed. The inner loop stops
+and updates ``W_{k+1}=W_k+\delta_k``. The inner loop stops
 when the residual of the implicit step is small. The outer loop then decides whether to
 accept the step and how to change `Δ`.
 
@@ -231,10 +244,12 @@ conditions as algebraic equations:
 ```
 
 The system is larger, but optimization equations and market-clearing equations remain
-separate. The computation alternates between the two blocks: holding prices fixed, solve
-the valuation equations; holding the valuation functions fixed, update prices from market
-clearing. The Gârleanu-Panageas long-run-risk example uses this representation for the
-interest rate and three prices of risk; simpler one-state examples usually do not need it.
+separate. The two blocks are solved jointly. Market clearing can hold exactly at every step
+(`is_algebraic`) or, when prices feed back strongly into values, prices can adjust gradually:
+`Δ` accepts one step per unknown, e.g. `Δ = (; v = 100.0, r = -1.0)`, and a negative step
+marches an equation forward, which is what `rt = r_implied - r` needs. The Gârleanu-Panageas
+long-run-risk example adjusts the interest rate and three prices of risk in this way; simpler
+one-state examples usually do not need it.
 
 **The time step controls the regime.** The role of `Δ` is separate from the three cases
 above. For finite `Δ`, each Newton or policy-evaluation step is anchored to the previous
@@ -281,19 +296,21 @@ A fuller writeup with references is the method note in the repository:
 For stationary problems, these are keyword arguments of `pdesolve` (forwarded to
 [`finiteschemesolve`](api.md)). When a time grid `τs` is supplied, the spacing of `τs`
 is the time step, so the stationary pseudo-transient controls `Δ`, `scale`, `minΔ`,
-and `maxΔ` are rejected.
+`maxΔ`, and `max_residual_growth` are rejected.
 
 | Keyword | Default | Meaning |
 |---|---|---|
-| `Δ` | `1.0` | initial pseudo-time step; `Inf` = stationary nonlinear solve, no continuation |
+| `Δ` | `1.0` | initial pseudo-time step; `Inf` = stationary nonlinear solve, no continuation. A `NamedTuple` sets one step per unknown (negative = marched forward) |
 | `scale` | `10.0` | growth factor of `Δ` after a successful step |
 | `minΔ`, `maxΔ` | `1e-9`, `Inf` | bounds on `Δ`; the solve aborts when `Δ < minΔ` |
+| `max_residual_growth` | `10.0` | reject a step that multiplies the root mean square of the residual by more than this factor |
 | `maxiters` | `100` | maximum outer iterations |
-| `abstol` | `sqrt(eps())` | convergence tolerance on the residual norm |
+| `abstol` | `sqrt(eps())` | convergence tolerance on the residual norm (the largest residual in absolute value) |
 | `inner_maxiters` | `10` | nonlinear-solver iterations per implicit time step |
-| `inner_abstol` | `sqrt(eps())` | tolerance of the inner nonlinear solve |
+| `inner_abstol` | `min(abstol, sqrt(eps()))` | tolerance of the inner nonlinear solve |
 | `alg` | `:newton` | NLsolve method (`:newton` or `:trust_region`); after loading NonlinearSolve, its algorithm objects are also accepted |
 | `verbose` | `true` | print the problem summary, the iteration table, and a convergence summary; failures warn even when `false` |
+| `warn` | `true` | warn when the solve does not converge; pass `false` if you check `result.converged` yourself |
 | `lower_bound`, `upper_bound` | `-Inf`, `Inf` | bounds for variational inequalities (see [Optimal stopping](boundary_conditions.md#Optimal-stopping-(free-boundaries))) |
 | `is_algebraic` | all `false` | mark equations with no time derivative (static/algebraic conditions) |
 
@@ -306,9 +323,11 @@ Roughly in order of likelihood:
    [Writing the PDE function](pde_function.md#The-return-value:-one-time-derivative-per-unknown).
    `pdesolve` detects the typical signature automatically and warns (see
    [the monotonicity diagnostic](#The-monotonicity-diagnostic) below).
-2. **`NaN` at the initial value.** `pdesolve` throws
-   `ArgumentError: G! returns NaN with the initial value`: the PDE function hit an invalid
-   operation at the *guess* (negative marginal value raised to a power, division by zero).
+2. **`NaN` or `Inf` at the initial guess.** `pdesolve` throws
+   `ArgumentError: the PDE function returns NaN or Inf at the initial guess`, followed by the
+   equations and grid points concerned: the PDE function hit an invalid operation at the
+   *guess* (division by zero, zero marginal value raised to a negative power). A negative
+   marginal value raised to a fractional power throws a `DomainError` instead.
    Guard the FOC against nonpositive derivatives — e.g. cap the implied policy, as the
    examples do with `cmax` — and check the guess itself is in the function's domain.
 3. **The residual stalls and `Δ` keeps shrinking until `minΔ`.** The classic symptom of a
@@ -316,14 +335,15 @@ Roughly in order of likelihood:
    directional cross derivative. Run with `check_monotonicity = true` (below). If the
    scheme is clean, improve the initial guess — a closed-form limit of the model (no risk,
    log utility, unconstrained) is usually enough.
-4. **The inner nonlinear solve keeps failing (many `rejected` lines).** Try a smaller
-   initial `Δ` (e.g. `1e-2` for stiff systems with several coupled unknowns), loosen
+4. **The inner nonlinear solve keeps failing (many `✗` lines).** Try a smaller
+   initial `Δ` (e.g. `1e-2` for stiff systems with several coupled unknowns), raise
    `inner_maxiters`, or load NonlinearSolve and try
    `alg = NonlinearSolve.TrustRegion()`.
 5. **It converges, but to something economically wrong.** Check `residual_norm` is actually
    small; refine the grid (the solution should be stable under refinement); and inspect the
    solved policies at the boundaries — a misplaced boundary condition shows up there first.
-6. **Slow.** The cost is dominated by the sparse Jacobian. Keep the guess good (fewer outer
+6. **Slow.** With two or more states, the cost is dominated by the LU factorization of the
+   Jacobian, not by its computation. Keep the guess good (fewer outer
    iterations), start from a coarse grid and interpolate the solution onto the fine one,
    and pass `Δ = Inf` when the guess is already close (a stationary solve with no continuation).
 
@@ -340,8 +360,9 @@ This checks the effective neighbor weights in the fully assembled equation, afte
 endogenous policies, risk adjustments, and nonlinear terms are included. Under the
 `vt = -(...)` convention, a positive same-variable spatial off-diagonal entry usually means
 an `_up`/`_down` stencil was chosen with the wrong sign; the warning names the variable,
-the grid point, the offending neighbor, and the stencil that most likely caused it. For
-transformed equations or endogenous-control problems, treat it as a debugging aid rather
+the grid point, the offending neighbor, and the stencil that most likely caused it. For an
+unknown with a negative `Δ`, the wrong sign is negative; algebraic equations are not checked.
+For transformed equations or endogenous-control problems, treat it as a debugging aid rather
 than proof that the economic upwind rule is wrong. Tune with `monotonicity_tol` (default
 `1e-6`) and `monotonicity_max_warnings` (default `5`).
 

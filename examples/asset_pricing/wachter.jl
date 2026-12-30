@@ -35,7 +35,6 @@ Base.@kwdef struct WachterModel{T<: Distribution}
     ρ::Float64 = 0.012      # discount rate
     γ::Float64 = 3.0        # relative risk aversion
     ψ::Float64 = 1.1        # elasticity of intertemporal substitution
-    ϕ::Float64 = 2.6        # leverage of dividends on consumption
 end
 
 # We solve the model at its default parameters:
@@ -45,12 +44,14 @@ m = WachterModel()
 # ## Defining the grid
 #
 # We define the grid, a `NamedTuple` whose key is the state variable (`λ`, the disaster
-# intensity). The state ``\lambda`` ranges from zero up to well above its long-run mean
-# ``\bar\lambda``. The ``\sqrt\lambda`` diffusion vanishes at ``\lambda = 0``, a degenerate
-# boundary where no condition is imposed.
+# intensity). The state ``\lambda`` ranges from zero up to far above its long-run mean
+# ``\bar\lambda``: valuations near ``\bar\lambda`` depend on states with a much higher intensity,
+# so a short grid would overstate them. Squaring the grid concentrates points near zero. The
+# ``\sqrt\lambda`` diffusion vanishes at ``\lambda = 0``, a degenerate boundary where no condition
+# is imposed.
 
-function initialize_stategrid(m::WachterModel; λn = 30)
-  (; λ = range(0.0, 0.1, length = λn))
+function initialize_stategrid(m::WachterModel; λn = 200)
+  (; λ = range(0.0, sqrt(2.0), length = λn).^2)
 end
 
 # ## Defining an initial guess
@@ -74,7 +75,7 @@ guess = initialize_guess(m, stategrid)
 # finite-difference derivatives there) and returns the time derivative of each unknown.
 
 function (m::WachterModel)(state::NamedTuple, u::NamedTuple)
-    (; μ, σ, λbar, κλ, νλ, ZDistribution, ρ, γ, ψ, ϕ) = m
+    (; μ, σ, λbar, κλ, νλ, ZDistribution, ρ, γ, ψ) = m
     (; λ) = state
     (; p, pλ_up, pλ_down, pλλ) = u
 
@@ -108,9 +109,11 @@ result = pdesolve(m, stategrid, guess)
 
 # ## The solution
 #
-# The wealth–consumption ratio falls steeply as the disaster intensity ``\lambda`` rises: when a
-# disaster is more likely, the representative agent discounts the consumption claim more heavily
-# and valuations drop.
+# The wealth–consumption ratio falls as the disaster intensity ``\lambda`` rises, from about 61 at
+# ``\lambda = 0`` to 51 at ``\lambda = 0.1``: when a disaster is more likely, the representative
+# agent discounts the consumption claim more heavily and valuations drop. We plot the range where
+# ``\lambda`` spends most of its time.
 
 λs = stategrid[:λ]
-plot(λs, result.solution.p; xlabel = "disaster intensity λ", ylabel = "wealth–consumption ratio p", legend = false)
+mask = λs .<= 0.1
+plot(λs[mask], result.solution.p[mask]; xlabel = "disaster intensity λ", ylabel = "wealth–consumption ratio p", legend = false)

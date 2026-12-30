@@ -107,7 +107,9 @@ end
     # each solution array gains a trailing time dimension
     @test size(result.solution.v) == (length(grid.k), length(τs))
     @test result.solution.v[:, end] == collect(guess.v)   # terminal condition
-    @test maximum(result.residual_norm[2:end]) <= 1e-6
+    @test maximum(result.residual_norm) <= 1e-6
+    # one residual per solved time; the terminal time is given
+    @test all(>(0), result.residual_norm[1:(end - 1)]) && result.residual_norm[end] == 0
     @test result.converged
     @test size(result.saved.c) == (length(grid.k), length(τs))
 
@@ -119,7 +121,7 @@ end
         growth_hjb(state, u)
     end
     result_t = pdesolve(hjb_t, grid, guess, τs; verbose = false)
-    @test maximum(result_t.residual_norm[2:end]) <= 1e-6
+    @test maximum(result_t.residual_norm) <= 1e-6
     @test length(unique(ts_seen)) > 1
 
     # typed time arguments are detected from actual applicability, not a broad `Number` method
@@ -129,12 +131,12 @@ end
         growth_hjb(state, u)
     end
     result_t_float = pdesolve(hjb_t_float, grid, guess, τs; verbose = false)
-    @test maximum(result_t_float.residual_norm[2:end]) <= 1e-6
+    @test maximum(result_t_float.residual_norm) <= 1e-6
     @test length(unique(ts_seen_float)) > 1
 
     # time-dependent solves accept the same inner-solve keywords users use for stationary solves
     result_inner = pdesolve(growth_hjb, grid, guess, τs; inner_maxiters = 20, inner_abstol = 1e-8, verbose = false)
-    @test maximum(result_inner.residual_norm[2:end]) <= 1e-6
+    @test maximum(result_inner.residual_norm) <= 1e-6
 
     # pseudo-transient step-size controls are stationary-only; a time grid supplies the step
     @test_throws ArgumentError pdesolve(growth_hjb, grid, guess, τs; Δ = 1.0, verbose = false)
@@ -151,6 +153,24 @@ end
     end
     @test no_saved_result.saved isa NamedTuple
     @test no_saved_result.saved == NamedTuple()
+
+    # the step that solves for time t evaluates the equation at t, not at the later time it
+    # starts from: with heavy discounting, v(t) is close to the current payoff
+    stiff = pdesolve((s, u, t) -> (; vt = -(100 * t - 100 * u.v)), (; x = 0:0.5:1.0), (; v = ones(3)), range(0, 1, length = 11); verbose = false)
+    @test stiff.solution.v[1, :] ≈ [t + 0.01 - 0.01 * exp(-100 * (1 - t)) for t in range(0, 1, length = 11)] atol = 1e-3
+
+    # a failed step is reported at the time it solves for
+    failed = with_logger(NullLogger()) do
+        pdesolve((s, u, t) -> (; vt = t == 1.0 ? NaN : u.v - s.x), no_saved_grid, no_saved_guess, [0.0, 1.0, 2.0, 3.0]; verbose = false)
+    end
+    @test findall(isnan, failed.residual_norm) == [2]
+
+    # an `inner_abstol` looser than `abstol` sets the tolerance of the solve
+    @test pdesolve((s, u) -> (; vt = -(s.x - 0.1 * u.v^3 + 0.01 * u.vxx - u.v)), no_saved_grid, no_saved_guess, no_saved_τs; inner_abstol = 1e-4, verbose = false).converged
+
+    # an optional third argument receives the time, with a warning because it may be a parameter
+    optional_argument(s, u, t = 1.0) = (; vt = u.v - t * s.x)
+    @test_logs (:warn, r"third argument is set to the time") pdesolve(optional_argument, no_saved_grid, no_saved_guess, no_saved_τs; verbose = false)
 
     # duplicate times would create a zero implicit step
     @test_throws ArgumentError pdesolve(growth_hjb, grid, guess, [0.0, 0.0, 1.0]; verbose = false)
@@ -212,6 +232,15 @@ end
     # each state dimension needs at least two grid points for finite differences
     @test_throws ArgumentError pdesolve(growth_hjb, (; k = [kbar]), (; v = [0.0]); verbose = false)
 
+    # ... and must be strictly increasing
+    @test_throws ArgumentError pdesolve(growth_hjb, (; k = reverse(collect(grid.k))), guess; verbose = false)
+    @test_throws ArgumentError pdesolve((s, u) -> (; vt = u.v), (; x = [0.0, 0.5, 0.5, 1.0]), (; v = zeros(4)); verbose = false)
+
+    # an integer guess is converted to floating point
+    integer_guess = pdesolve((s, u) -> (; vt = u.v - s.x), (; x = 0.0:0.25:1.0), (; v = zeros(Int, 5)); verbose = false)
+    @test integer_guess.solution.v ≈ 0.0:0.25:1.0
+    @test finiteschemesolve((ydot, y) -> (ydot .= y .- 2.5; nothing), [0]; verbose = false)[1] ≈ [2.5]
+
     # unknown bc entry
     @test_throws ArgumentError pdesolve(growth_hjb, grid, guess; bc = (; vx = (0.0, 0.0)), verbose = false)
 
@@ -248,6 +277,11 @@ end
     @test err isa ArgumentError
     @test occursin("`vt`", err.msg) && occursin("x = 0", err.msg) && !occursin("G!", err.msg)
 
+    # ... and so is a PDE that evaluates to Inf
+    err = try pdesolve((s, u) -> (; vt = u.v - log(s.x)), (; x = range(0.0, 1.0, length = 11)), (; v = zeros(11)); verbose = false); nothing catch e; e end
+    @test err isa ArgumentError
+    @test occursin("`vt` is Inf at 1 of 11 grid points, e.g. at (x = 0)", err.msg)
+
     # ... and at the terminal condition of a time-dependent solve
     err = try pdesolve((s, u, t) -> (; vt = s.x / s.x - u.v), (; x = range(-1.0, 1.0, length = 11)), (; v = zeros(11)), [0.0, 1.0]; verbose = false); nothing catch e; e end
     @test err isa ArgumentError
@@ -262,6 +296,16 @@ end
     # not an escaped NLsolve exception
     result_nan = @test_logs (:warn, r"returned NaN") match_mode = :any pdesolve((s, u, t) -> (; vt = t < 0.5 ? 0 / 0 : -(s.x + 0.01 * u.vxx - u.v)), (; x = range(-1.0, 1.0, length = 11)), (; v = zeros(11)), [0.0, 0.4, 1.0]; verbose = false)
     @test !result_nan.converged
+
+    # a model that leaves its domain mid-solve makes the time step shrink, not the solve crash
+    square_root!(ydot, y) = (ydot[1] = sqrt(y[1]) - 0.5; nothing)
+    y, residual_norm = finiteschemesolve(square_root!, [4.0]; Δ = 100.0, verbose = false)
+    @test y ≈ [0.25] atol = 1e-6
+    y, residual_norm = finiteschemesolve(square_root!, [4.0]; Δ = 100.0, alg = NonlinearSolve.NewtonRaphson(), verbose = false)
+    @test y ≈ [0.25] atol = 1e-6
+    # ... and is named as the cause when no step succeeds
+    outside(s, u) = (; vt = u.v == 0 ? 1.0 : sqrt(-1 - abs(u.v)))
+    @test_logs (:warn, r"DomainError") match_mode = :any pdesolve(outside, linear_grid, linear_guess; verbose = false)
 
     # ambiguous generated names: states (k, a) with unknowns (v, vk) collide on vka_up
     @test_throws ArgumentError pdesolve((s, u) -> (; vt = 0.0, vkt = 0.0),
@@ -317,6 +361,50 @@ end
     @test EconPDEs.StateGrid(int_float_grid)[CartesianIndex(1, 1)] == (x = 1.0, z = 0.0)
 end
 
+@testset "Boundary derivatives in several dimensions" begin
+    grid = (; x = 0.0:0.25:1.0, y = 0.0:0.5:2.0)
+    stategrid = EconPDEs.StateGrid(grid)
+    derivatives(v, bc, I...) = EconPDEs.differentiate(Val((:v,)), stategrid, reshape(v, 5, 5, 1),
+        CartesianIndex(I...), EconPDEs._bc_array(bc, (; v), grid))
+
+    # at a corner, each state keeps its own boundary derivative
+    corner = derivatives(zeros(5, 5), (; vx = (1.0, 2.0), vy = (3.0, 4.0)), 1, 1)
+    @test (corner.vx_down, corner.vy_down) == (1.0, 3.0)
+    corner = derivatives(zeros(5, 5), (; vx = (1.0, 2.0), vy = (3.0, 4.0)), 5, 5)
+    @test (corner.vx_up, corner.vy_up) == (2.0, 4.0)
+    # ... and an omitted state stays reflecting
+    corner = derivatives(zeros(5, 5), (; vx = (1.0, 2.0)), 1, 5)
+    @test (corner.vx_down, corner.vy_up, corner.vyy) == (1.0, 0.0, 0.0)
+
+    # with the exact boundary derivatives of v = x y, every stencil is exact, except for the
+    # cross derivatives at the four corners, where the diagonal ghost node is extrapolated
+    v = [x * y for x in grid.x, y in grid.y]
+    exact_bc = (; vx = (grid.y, grid.y), vy = (grid.x, grid.x))
+    for I in CartesianIndices(v)
+        d = derivatives(v, exact_bc, Tuple(I)...)
+        is_corner = I[1] in (1, 5) && I[2] in (1, 5)
+        @test is_corner || all(≈(1.0), (d.vxy, d.vxy_up, d.vxy_down))
+        @test d.vx_up ≈ d.vx_down ≈ grid.y[I[2]]
+        @test abs(d.vxx) + abs(d.vyy) < 1e-10
+    end
+    # with the default reflecting boundaries, the boundary derivative is flat
+    @test derivatives(v, nothing, 1, 3).vxy ≈ 0.5
+
+    # a solve with these boundary derivatives recovers v = x y
+    result = pdesolve(grid, (; v = zeros(5, 5)); bc = exact_bc, verbose = false) do state, u
+        (; vt = -(state.x * state.y + 0.05 * u.vxx + 0.05 * u.vyy - u.v))
+    end
+    @test result.solution.v ≈ v
+end
+
+@testset "Saved objects are matched by name" begin
+    result = pdesolve((; x = 0.0:0.25:1.0), (; v = zeros(5)); verbose = false) do state, u
+        vt = u.v - state.x
+        state.x < 0.5 ? ((; vt), (; a = 1.0, b = 2.0)) : ((; vt), (; b = 2.0, a = 1.0))
+    end
+    @test all(==(1.0), result.saved.a) && all(==(2.0), result.saved.b)
+end
+
 @testset "ND sparse coloring" begin
     grid = (; x = range(0.0, 1.0, length = 2),
               z = range(0.0, 1.0, length = 2),
@@ -355,7 +443,8 @@ end
         return (; Vt)
     end
 
-    @test_logs (:warn, r"Non-monotone finite-difference stencil") pdesolve(wrong_upwind, grid, y0; Δ = Inf, maxiters = 1, verbose = false, check_monotonicity = true)
+    # match_mode=:any because the truncated solve (maxiters = 1) also warns about non-convergence
+    @test_logs (:warn, r"Non-monotone finite-difference stencil") match_mode=:any pdesolve(wrong_upwind, grid, y0; Δ = Inf, maxiters = 1, verbose = false, check_monotonicity = true)
 
     grid_good = OrderedDict(:x => range(0.0, 1.0, length = 3))
     y_good = OrderedDict(:V => collect(range(1.0, 2.0, length = 3)))
@@ -369,8 +458,17 @@ end
     @test_logs min_level=Logging.Warn pdesolve(correct_upwind, grid_good, y_good; Δ = Inf, maxiters = 1, verbose = false, check_monotonicity = true)
 
     checker = EconPDEs.MonotonicityChecker(EconPDEs.StateGrid((; x = range(0.0, 1.0, length = 2))), (; V = ones(2)))
-    @test EconPDEs._try_run_monotonicity_check!(checker, spzeros(2, 2), zeros(2), 1.0, Bool[]) === nothing
+    @test EconPDEs._run_monotonicity_check!(checker, spzeros(2, 2), Float64[], Float64[]) === nothing
     @test checker.disabled
+
+    # an equation relaxed forward has the opposite sign convention, and an algebraic one has none
+    forward(s, u) = (; vt = -(s.x - u.v), pt = s.x + 0.1 * u.pxx - u.p)
+    zeros4 = (; v = zeros(4), p = zeros(4))
+    grid4 = (; x = range(0.0, 1.0, length = 4))
+    @test_logs min_level=Logging.Warn pdesolve(forward, grid4, zeros4; Δ = (; v = 1.0, p = -1.0), verbose = false, check_monotonicity = true)
+    @test_logs min_level=Logging.Warn pdesolve(forward, grid4, zeros4; is_algebraic = (; v = false, p = true), verbose = false, check_monotonicity = true)
+    forward_wrong(s, u) = (; vt = -(s.x - u.v), pt = s.x - 0.1 * u.px_up - u.p)
+    @test_logs (:warn, r"Non-monotone finite-difference stencil") match_mode=:any pdesolve(forward_wrong, grid4, zeros4; Δ = (; v = 1.0, p = -1.0), verbose = false, check_monotonicity = true)
 end
 
 @testset "Sign-convention diagnostic" begin
@@ -461,6 +559,51 @@ end
     guess = (; v = zeros(3))
     linear_pde = (state, u) -> (; vt = -(state.x - u.v))
     @test_throws ArgumentError pdesolve(linear_pde, grid, guess, [0.0, 1.0]; max_residual_growth = 5.0, verbose = false)
+end
+
+@testset "Convergence test" begin
+    # the largest residual must meet the tolerance, not an average that shrinks with the grid
+    y, residual_norm = finiteschemesolve((ydot, y) -> (ydot .= y; ydot[1] -= 1e-6; nothing), zeros(10_000); jac_prototype = sparse(1:10_000, 1:10_000, 1.0), verbose = false)
+    @test y[1] ≈ 1e-6 atol = sqrt(eps())
+    @test residual_norm <= sqrt(eps())
+
+    # the inner solves follow an `abstol` tighter than their default tolerance
+    grid = (; x = range(0.0, 1.0, length = 21))
+    nonlinear(s, u) = (; vt = -(s.x + 0.05 * u.vxx + 0.1 * u.vx_up^2 - 0.05 * u.v))
+    @test pdesolve(nonlinear, grid, (; v = zeros(21)); abstol = 1e-11, verbose = false).converged
+end
+
+@testset "Bounded solve" begin
+    grid = (; x = range(0.0, 1.0, length = 21))
+    # stationary solution max(S - 1 + 2x, S), for bounds of any magnitude
+    for S in (0.0, 3.0, 50.0, -1e3)
+        result = pdesolve((s, u) -> (; vt = 0.1 * (u.v - (S - 1 + 2 * s.x))), grid, (; v = fill(S + 0.5, 21)); lower_bound = (; v = S), verbose = false)
+        @test result.converged
+        @test result.solution.v ≈ max.(S .- 1 .+ 2 .* grid.x, S)
+        result = pdesolve((s, u) -> (; vt = 0.1 * (u.v - (S - 1 + 2 * s.x))), grid, (; v = fill(S - 0.5, 21)); upper_bound = (; v = S), verbose = false)
+        @test result.converged
+        @test result.solution.v ≈ min.(S .- 1 .+ 2 .* grid.x, S)
+    end
+    # the bound binds everywhere
+    result = pdesolve((s, u) -> (; vt = 0.1 * u.v), grid, (; v = fill(2.0, 21)); lower_bound = (; v = 1.0), verbose = false)
+    @test result.converged && result.solution.v ≈ ones(21)
+    # a guess that solves the equation but violates the bound is not a solution
+    result = pdesolve((s, u) -> (; vt = 0.1 * (u.v - 1.0)), grid, (; v = ones(21)); lower_bound = (; v = 3.0), verbose = false)
+    @test result.converged && result.solution.v ≈ fill(3.0, 21)
+    # an infeasible guess whose bound does not bind at the solution
+    result = pdesolve((s, u) -> (; vt = u.v - (s.x < 0.5 ? 1.0 : 5.0)), grid, (; v = fill(-10.0, 21)); Δ = 0.1, lower_bound = (; v = 0.0), verbose = false)
+    @test result.converged
+    @test result.solution.v ≈ [x < 0.5 ? 1.0 : 5.0 for x in grid.x]
+
+    # the default sign check differentiates the unbounded residual once, not at every iteration
+    function count_sweeps(check)
+        sweeps = Ref(0)
+        G!(ydot, y) = (sweeps[] += 1; ydot .= y .- 2 .* grid.x .+ 1; nothing)
+        finiteschemesolve(G!, ones(21); lower_bound = zeros(21), jac_prototype = sparse(1:21, 1:21, 1.0), monotonicity_check = check, verbose = false)
+        return sweeps[]
+    end
+    checker = EconPDEs.MonotonicityChecker(EconPDEs.StateGrid(grid), (; v = ones(21)); check_stencils = false)
+    @test count_sweeps(checker) <= count_sweeps(nothing) + 2
 end
 
 @testset "Bounded solve without sparse prototype" begin

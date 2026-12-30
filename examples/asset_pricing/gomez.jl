@@ -21,19 +21,18 @@ Base.@kwdef struct GomezModel
 
     ## utility, entrepreneurs
     ρE::Float64 = 0.022    # entrepreneurs' discount rate
-    αE::Float64 = 2        # entrepreneurs' risk aversion
-    ν::Float64 = 0.1       # entrepreneurs' preference parameter
+    αE::Float64 = 2        # entrepreneurs' equity share (exposure to the risky asset)
 
     ## demography
-    η::Float64 = 0.015     # birth rate
+    η::Float64 = 0.015     # population growth rate (the birth rate is η + δ)
     δ::Float64 = 0.025     # death rate
-    ϕ::Float64 = 0.01      # demographic transition rate
-    πE::Float64 = 0.09     # entry rate into entrepreneurship
+    ϕ::Float64 = 0.01      # depreciation rate of existing trees
+    πE::Float64 = 0.09     # share of entrepreneurs among newborns
 
     ## endowment process
     g::Float64 = 0.02      # expected consumption growth
     σ::Float64 = 0.04      # consumption volatility
-    λ::Float64 = 2.3       # endowment-process parameter
+    λ::Float64 = 2.3       # market leverage of the corporate sector
     τ::Float64 = 0.0       # tax rate
 end
 
@@ -69,7 +68,7 @@ guess = (; pH = ones(length(stategrid[:x])))
 # turns negative, then backward `pHx_down`.
 
 function (m::GomezModel)(state::NamedTuple, u::NamedTuple)
-  (; γ, ψ, ρ, ρE, αE, ν, η, δ, ϕ, πE, g, σ, λ, τ) = m
+  (; γ, ψ, ρ, ρE, αE, η, δ, ϕ, πE, g, σ, λ, τ) = m
   (; x) = state
   (; pH, pHx_up, pHx_down, pHxx) = u
   p = x / ρE + (1 - x) * pH
@@ -115,7 +114,7 @@ function (m::GomezModel)(state::NamedTuple, u::NamedTuple)
   α = x < 1 ? (1 - xW * αEeff) / (1 - xW) : 0.0
   σHrelative = (α - 1) * (σ + σp)
   μHrelative = μWH - (g + μp + σ * σp) - σHrelative * (σ + σp)
-  μxW = xW * (μCE - (g + μp + σ * σp) - σErelative * (σ + σp)) + (η + δ) * (πE * (η + δ + ϕ) / (η + δ) - xW)
+  μxW = xW * (μCE - (g + μp + σ * σp) - σErelative * (σ + σp)) + (η + δ) * (πE * (η + δ + ϕ + τ) / (η + δ) - xW)
   σxW = xW * (αEeff - 1) * (σ + σp)
   μRλ = r + λ * (μR - r)
   σRλ = λ * σR

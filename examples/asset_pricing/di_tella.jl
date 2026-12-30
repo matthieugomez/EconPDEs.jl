@@ -102,9 +102,10 @@ function (m::DiTellaModel)(state::NamedTuple, u::NamedTuple)
   pν = (μν >= 0) ? pν_up : pν_down
 
   pAx, pBx, px = pAx_up, pBx_up, px_up
+  h = x * (1 - x) * (1 - γ) / (γ * (ψ - 1))
   iter = 0
   @label start
-  σX = x * (1 - x) * (1 - γ) / (γ * (ψ - 1)) * (pAν / pA - pBν / pB) * σν / (1 - x * (1 - x) * (1 - γ) / (γ * (ψ - 1)) * (pAx / pA - pBx / pB))
+  σX = h * (pAν / pA - pBν / pB) * σν / (1 - h * (pAx / pA - pBx / pB))
   σpA = pAx / pA * σX + pAν / pA * σν
   σpB = pBx / pB * σX + pBν / pB * σν
   σp = px / p * σX + pν / p * σν
@@ -115,7 +116,7 @@ function (m::DiTellaModel)(state::NamedTuple, u::NamedTuple)
   νA = κidio / γ
   σB = κ / γ + (1 - γ) / (γ * (ψ - 1)) * σpB
 
-  ## Interest rate r
+  ## drift of the wealth share x
   μX = x * (1 - x) * ((σA * κ + νA * κidio - 1 / pA - τ) - (σB * κ -  1 / pB + τ * x / (1 - x)) - (σA - σB) * (σ + σp))
 
   ## upwinding
@@ -133,6 +134,7 @@ function (m::DiTellaModel)(state::NamedTuple, u::NamedTuple)
   μpA = pAx / pA * μX + pAν / pA * μν + 0.5 * pAxx / pA * σX^2 + 0.5 * pAνν / pA * σν^2 + pAxν / pA * σX * σν
   μpB = pBx / pB * μX + pBν / pB * μν + 0.5 * pBxx / pB * σX^2 + 0.5 * pBνν / pB * σν^2 + pBxν / pB * σX * σν
   μp = px / p * μX + pν / p * μν + 0.5 * pxx / p * σX^2 + 0.5 * pνν / p * σν^2 + pxν / p * σX * σν
+  ## interest rate r
   r = (1 - i) / p + g + μp + σ * σp - κ * (σ + σp) - γ / x * (ϕ * ν)^2
 
   ## Market Pricing

@@ -23,16 +23,42 @@ function _y_ref(N::Int, k::Int, subs::Pair{Int}...)
     Expr(:ref, :y, idx...)
 end
 
-# Build bc[i1, ..., (1|end), ..., iN, k] with dimension d fixed to boundary.
-function _bc_ref(N::Int, k::Int, d::Int, boundary)
+# Build bc[i1, ..., iN, k, d]: the derivative of unknown k in dimension d at the boundary of
+# that dimension, with optional substitutions at specific dimensions. The trailing `d` keeps
+# the dimensions apart at grid corners, where a point is on the boundary of several of them.
+function _bc_ref(N::Int, k::Int, d::Int, subs::Pair{Int}...)
     idx = Any[Symbol("i", dim) for dim in 1:N]
-    idx[d] = boundary  # 1 or :end
-    push!(idx, k)
+    for (dim, v) in subs
+        idx[dim] = v
+    end
+    push!(idx, k, d)
     Expr(:ref, :bc, idx...)
 end
 
+# Build the value of y at the neighbor `offsets` (pairs dimension => ±1) of the current grid
+# point. Outside the grid, this is the ghost-node value: the closest grid point, extrapolated
+# linearly with the boundary derivative of each dimension that is crossed. With `reflecting`
+# boundaries it is the value at the closest grid point.
+function _neighbor_ref(N::Int, k::Int, reflecting::Bool, offsets::Pair{Int, Int}...)
+    subs = [d => Symbol("i", d, offset > 0 ? "p" : "m") for (d, offset) in offsets]
+    value = _y_ref(N, k, subs...)
+    reflecting && return value
+    for (d, offset) in offsets
+        bc = _bc_ref(N, k, d, subs...)
+        if offset > 0
+            value = :($value + $(Symbol("hi", d)) * $bc * $(Symbol("Δx", d, "p")))
+        else
+            value = :($value - $(Symbol("lo", d)) * $bc * $(Symbol("Δx", d, "m")))
+        end
+    end
+    return value
+end
+
+# `bc` is an array of boundary derivatives (see `_bc_array`), or `nothing` when they are all
+# zero, which leaves them out of the generated code.
 @generated function differentiate(::Val{solnames}, grid::StateGrid{T1, Ndim, <: NamedTuple{Names}}, y::AbstractArray{T}, icar, bc) where {solnames, T1, Ndim, Names, T}
     statenames = Names
+    reflecting = bc === Nothing
 
     # Preamble: extract indices and compute grid spacings
     preamble = Expr[]
@@ -47,6 +73,20 @@ end
         push!(preamble, :(@inbounds $Δm = $gd[max($id, 2)] - $gd[max($id - 1, 1)]))
         push!(preamble, :(@inbounds $Δp = $gd[min($id + 1, size(y, $d))] - $gd[min($id, size(y, $d) - 1)]))
         push!(preamble, :($Δ = ($Δm + $Δp) / 2))
+    end
+
+    # Only the cross derivatives need the index of each dimension's neighbors, clamped to the
+    # grid, and whether the point is at its upper (`hi`) or lower (`lo`) boundary.
+    if Ndim > 1
+        for d in 1:Ndim
+            id = Symbol("i", d)
+            if !reflecting
+                push!(preamble, :($(Symbol("hi", d)) = $id == size(y, $d)))
+                push!(preamble, :($(Symbol("lo", d)) = $id == 1))
+            end
+            push!(preamble, :($(Symbol("i", d, "p")) = min($id + 1, size(y, $d))))
+            push!(preamble, :($(Symbol("i", d, "m")) = max($id - 1, 1)))
+        end
     end
 
     # Build derivative expressions for each solution variable
@@ -66,8 +106,8 @@ end
             y_base = _y_ref(Ndim, k)
             y_fwd  = _y_ref(Ndim, k, d => :($id + 1))
             y_bwd  = _y_ref(Ndim, k, d => :($id - 1))
-            bc_hi  = _bc_ref(Ndim, k, d, :end)
-            bc_lo  = _bc_ref(Ndim, k, d, 1)
+            bc_hi  = reflecting ? 0 : _bc_ref(Ndim, k, d, d => :(size(y, $d)))
+            bc_lo  = reflecting ? 0 : _bc_ref(Ndim, k, d, d => 1)
             push!(expr, Expr(:(=), Symbol(solname, sn, :_up),
                 :(($id < size(y, $d)) ? ($y_fwd - $y_base) / $Δp : convert($T, $bc_hi))))
             push!(expr, Expr(:(=), Symbol(solname, sn, :_down),
@@ -87,11 +127,11 @@ end
             # left boundary (id == 1)
             y_at_2  = _y_ref(Ndim, k, d => 2)
             y_at_1  = _y_ref(Ndim, k, d => 1)
-            bc_lo   = _bc_ref(Ndim, k, d, 1)
+            bc_lo   = reflecting ? 0 : _bc_ref(Ndim, k, d, d => 1)
             # right boundary (id == end)
             y_at_end   = _y_ref(Ndim, k, d => :(size(y, $d)))
             y_at_endm1 = _y_ref(Ndim, k, d => :(size(y, $d) - 1))
-            bc_hi      = _bc_ref(Ndim, k, d, :end)
+            bc_hi      = reflecting ? 0 : _bc_ref(Ndim, k, d, d => :(size(y, $d)))
             interior = :($y_fwd / ($Δp * $Δ) + $y_bwd / ($Δm * $Δ) - 2 * $y_base / ($Δp * $Δm))
             left_bc  = :($y_at_2 / ($Δp * $Δ) + ($y_at_1 - $bc_lo * $Δm) / ($Δm * $Δ) - 2 * $y_at_1 / ($Δp * $Δm))
             right_bc = :(($y_at_end + $bc_hi * $Δp) / ($Δp * $Δ) + $y_at_endm1 / ($Δm * $Δ) - 2 * $y_at_end / ($Δp * $Δm))
@@ -123,13 +163,12 @@ end
         # backward–backward corner difference, so it is only 1st-order accurate, but its
         # axial terms combine with the (central) own-second-derivatives `y<s><s>` so that
         # every off-diagonal generator weight stays ≥ 0 when the diffusion matrix is
-        # diagonally dominant (aᵢᵢ ≥ |a₁₂|) — a monotone, convergent scheme. All three
-        # stencils stay within the ±1 neighborhood, so the Jacobian sparsity is unchanged.
+        # diagonally dominant relative to the grid spacing (a₁₁/Δ₁ ≥ |a₁₂|/Δ₂ and
+        # a₂₂/Δ₂ ≥ |a₁₂|/Δ₁) — a monotone, convergent scheme. All three stencils stay
+        # within the ±1 neighborhood, so the Jacobian sparsity is unchanged.
         for d1 in 1:Ndim, d2 in (d1+1):Ndim
             sn1 = statenames[d1]
             sn2 = statenames[d2]
-            id1 = Symbol("i", d1)
-            id2 = Symbol("i", d2)
             Δ1  = Symbol("Δx", d1)
             Δ2  = Symbol("Δx", d2)
             Δ1p = Symbol("Δx", d1, "p")
@@ -137,14 +176,16 @@ end
             Δ2p = Symbol("Δx", d2, "p")
             Δ2m = Symbol("Δx", d2, "m")
             y_00 = _y_ref(Ndim, k)
-            y_p0 = _y_ref(Ndim, k, d1 => :(min($id1 + 1, size(y, $d1))))
-            y_m0 = _y_ref(Ndim, k, d1 => :(max($id1 - 1, 1)))
-            y_0p = _y_ref(Ndim, k, d2 => :(min($id2 + 1, size(y, $d2))))
-            y_0m = _y_ref(Ndim, k, d2 => :(max($id2 - 1, 1)))
-            y_pp = _y_ref(Ndim, k, d1 => :(min($id1 + 1, size(y, $d1))), d2 => :(min($id2 + 1, size(y, $d2))))
-            y_pm = _y_ref(Ndim, k, d1 => :(min($id1 + 1, size(y, $d1))), d2 => :(max($id2 - 1, 1)))
-            y_mp = _y_ref(Ndim, k, d1 => :(max($id1 - 1, 1)),            d2 => :(min($id2 + 1, size(y, $d2))))
-            y_mm = _y_ref(Ndim, k, d1 => :(max($id1 - 1, 1)),            d2 => :(max($id2 - 1, 1)))
+            # values at the eight neighbors, each bound to a local variable because several
+            # stencils use it
+            neighbors = map(((1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1))) do (o1, o2)
+                offsets = filter(p -> p.second != 0, [d1 => o1, d2 => o2])
+                variable = Symbol("y", k, (string("_", d, o > 0 ? "p" : "m") for (d, o) in offsets)...)
+                binding = :(@inbounds $variable = $(_neighbor_ref(Ndim, k, reflecting, offsets...)))
+                binding in preamble || push!(preamble, binding)
+                return variable
+            end
+            y_p0, y_m0, y_0p, y_0m, y_pp, y_pm, y_mp, y_mm = neighbors
             # central: symmetric, 2nd-order, not monotone
             push!(expr, Expr(:(=), Symbol(solname, sn1, sn2),
                 :(($y_pp - $y_pm - $y_mp + $y_mm) / (4 * $Δ1 * $Δ2))))

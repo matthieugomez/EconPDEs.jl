@@ -186,15 +186,17 @@ market-clearing conditions as equations:
 ```
 
 Market clearing can then hold exactly at every step (`is_algebraic`), or prices can adjust
-gradually, which helps when they feed back strongly into values. For a gradual adjustment,
-give one step per unknown, e.g. `Δ = (; v = 100.0, r = -1.0)`. A negative step solves an
-equation forward in time, as required by an equation written as `rt = r_implied - r`.
+gradually, which helps when they feed back strongly into values. For a gradual adjustment, give one
+time step per unknown, large for the value functions and small for the prices, e.g.
+`Δ = (; v = 100.0, r = -1.0)`. Each step then solves for the values almost exactly at the current
+prices, while the prices move only part of the way. A negative step solves an equation forward in
+time, as required by an equation written as `rt = r_implied - r`.
 
-Two examples let prices adjust gradually:
+Two examples use this method:
 [Gârleanu–Panageas with long-run risk](examples/asset_pricing/garleanu_panageas_long_run_risk.md),
 for the interest rate and three prices of risk, and
-[Brunnermeier–Sannikov](examples/asset_pricing/brunnermeier_sannikov.md), which discusses
-what matters for convergence. Simpler one-state models usually do not need it.
+[Brunnermeier–Sannikov](examples/asset_pricing/brunnermeier_sannikov.md), for the price of capital.
+Simpler one-state models usually do not need it.
 
 ### The role of the time step
 

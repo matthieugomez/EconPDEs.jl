@@ -80,6 +80,26 @@ guess = (; pE = 9 .* ones(xn), pH = 10 .* ones(xn), q = ones(xn))
 # ```math
 # \min\left\{1 - \Psi,\; \frac{\bar\sigma_R}{\sigma + \sigma_q} - 1\right\} = 0.
 # ```
+#
+# Three features of this equation matter for convergence:
+#
+# * It covers both regions, so ``q`` adjusts gradually when a grid point moves from one
+#   region to the other. Solving for ``\Psi`` with an `upper_bound` of one is less reliable,
+#   likely because the time step does not apply where the bound binds: ``\Psi`` can jump to
+#   one in a single step.
+# * It compares volatilities rather than risk premia. The premium
+#   ``(\kappa_E - \kappa_H)(\sigma + \sigma_q)`` is the same for ``\sigma + \sigma_q`` and
+#   its opposite, so a condition on premia also has spurious solutions, in which ``q`` jumps
+#   and the return volatility is negative.
+# * It uses the backward difference of ``q`` in ``\sigma_q``. This is upwinding: in the
+#   crisis region, a steeper ``q`` raises ``\sigma_q``, which raises `qt`, so the slope of
+#   ``q`` enters the equation like a negative drift. With the forward difference, the
+#   coefficient on ``q`` at the grid point has the wrong sign, and the solver fails.
+#
+# The choice of ``q`` rather than ``\Psi`` as the third unknown matters less: solving for
+# ``\Psi`` with the same equation works almost as well. We use ``q`` because the equations
+# involve its derivatives (through ``\sigma_q`` and ``\mu_q``), which `pdesolve` then
+# provides.
 
 function (m::BrunnermeierSannikov)(state::NamedTuple, u::NamedTuple)
   (; ρE, ρH, γ, ψ, δ, σ, κ, a, alow, χlow) = m
@@ -94,8 +114,7 @@ function (m::BrunnermeierSannikov)(state::NamedTuple, u::NamedTuple)
   αE = χ * Ψ / x
   αH = (1 - αE * x) / (1 - x)
 
-  ## Volatilities. The allocation condition determines q from its value at lower x, so σq uses the
-  ## backward difference of q. Those of pE and pH use central differences.
+  ## Volatilities, with the backward difference of q and central differences of pE and pH
   σx = x * (αE - 1) * σ / (1 - x * (αE - 1) * qx_down / q)
   σq = qx_down / q * σx
   σpE = (pEx_up + pEx_down) / 2 / pE * σx
@@ -133,41 +152,18 @@ end
 
 # ## Solving the model
 #
-# With the grid, guess, and equation in hand, `pdesolve` solves the stationary system:
+# As in [Gârleanu–Panageas with long-run risk](garleanu_panageas_long_run_risk.md), values
+# can adjust fast, but prices must adjust gradually (see
+# [Equilibrium systems](../../solver.md#Equilibrium-systems)). We therefore give ``p_E`` and
+# ``p_H`` a time step `Δ` 100 times larger than that of ``q``.
+#
+# The allocation of capital is a static condition, but we do not mark it as algebraic
+# (`is_algebraic`). It would then hold exactly from the first step, so the solver would have
+# to find the whole price function and the end of the crisis region at once, which typically
+# fails. With a time step, both adjust gradually, and the stationary solution, where
+# `qt = 0`, is the same.
 
-result = pdesolve(m, stategrid, guess)
-
-# ## What matters for convergence
-#
-# The price of capital ``q`` is hard to solve for, because it depends on its own slope
-# through ``\sigma_q`` and has a kink at the end of the crisis region. Four choices matter
-# for convergence:
-#
-# * **Let ``q`` adjust gradually.** The allocation of capital is a static condition, but we
-#   do not mark it as algebraic (`is_algebraic`). It would then hold exactly from the first
-#   step, so the solver would have to find the whole price function and the end of the
-#   crisis region at once, which typically fails. With a time step, both adjust gradually.
-#   The stationary solution, where `qt = 0`, is the same.
-# * **Write the two regions as one equation.** With the minimum above, ``q`` also adjusts
-#   gradually when a grid point moves from one region to the other. Solving for ``\Psi``
-#   with an `upper_bound` of one is less reliable. The likely reason is that the time step
-#   does not apply where the bound binds: ``\Psi`` can jump to one in a single step, and the
-#   end of the crisis region jumps with it.
-# * **Compare volatilities rather than risk premia.** The premium
-#   ``(\kappa_E - \kappa_H)(\sigma + \sigma_q)`` is the same for ``\sigma + \sigma_q`` and
-#   its opposite. The condition on premia therefore also has spurious solutions, in which
-#   ``q`` jumps and the return volatility is negative, and the solver often converges to
-#   them.
-# * **Use the backward difference of ``q`` in ``\sigma_q``.** This is upwinding. In the
-#   crisis region, a steeper ``q`` raises ``\sigma_q``, which raises `qt`. The slope of
-#   ``q`` therefore enters the equation like a negative drift, which requires the backward
-#   difference. With the forward difference, the coefficient on ``q`` at the grid point has
-#   the wrong sign, so the iteration is unstable and the solver fails.
-#
-# The choice of ``q`` rather than ``\Psi`` as the third unknown matters less: with the same
-# equation and the same starting point, both converge in a similar number of steps. We use
-# ``q`` because the equations involve its derivatives (through ``\sigma_q`` and ``\mu_q``),
-# which `pdesolve` then provides.
+result = pdesolve(m, stategrid, guess; Δ = (; pE = 100.0, pH = 100.0, q = 1.0))
 
 # ## The solution
 #

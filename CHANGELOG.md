@@ -30,6 +30,8 @@ All notable changes to EconPDEs.jl are documented here. The format is based on
 - Give the source of the calibration in the asset-pricing and corporate-finance examples.
 - Simplify and shorten the manual, the README, and the text of the examples. Correct the claim
   that the balance sheets of experts respond more to uncertainty when they are weak (Di Tella).
+- Explain in the manual how to give values a large time step and prices a small one, which the
+  Brunnermeier–Sannikov example now does.
 
 ### Tests
 

@@ -14,6 +14,8 @@ All notable changes to EconPDEs.jl are documented here. The format is based on
   thousand, and the neoclassical growth model with 1,000 points converges in 4 time steps
   instead of 11. Solutions are unchanged. Each Jacobian takes about twice as many
   evaluations of the PDE function.
+- `is_algebraic` no longer needs to list every unknown: `is_algebraic = (; p = true)` marks
+  only `p` as algebraic.
 
 ### Documentation
 

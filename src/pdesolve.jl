@@ -47,7 +47,9 @@ state grid with any positive number of state variables.
   pairs default to reflecting boundaries (zero first derivative at the boundary). Both
   entries are `∂v/∂state` oriented in the increasing-state direction.
 * `is_algebraic`: a `NamedTuple` (or `OrderedDict`) of `Bool`s marking equations that are
-  algebraic (no time derivative) rather than PDEs. Defaults to all `false`.
+  algebraic (no time derivative) rather than PDEs, e.g. `is_algebraic = (; p = true)`.
+  Omitted unknowns default to `false`. In a stationary problem, marking an equation as
+  algebraic is equivalent to setting `Δ = Inf` for that unknown.
 * `lower_bound`, `upper_bound`: lower/upper bounds on the unknowns for HJB variational
   inequalities (optimal stopping), solved as a mixed complementarity problem. Pass either
   arrays in the same order as the unknowns or a `NamedTuple`/`OrderedDict` with the same
@@ -350,9 +352,11 @@ function _fill_is_algebraic(is_algebraic, guess, S)
     # Defaults to all-false, one Bool per grid point, with the same names/order as `guess`.
     is_algebraic === nothing && return map(_ -> fill(false, S), guess)
     ia = _asnamedtuple(is_algebraic)
-    issetequal(keys(ia), keys(guess)) || throw(ArgumentError("`is_algebraic` must have the same names as the initial guess: got $(collect(keys(ia))), expected $(collect(keys(guess)))"))
-    # reorder to match the guess, so the flags line up with the right unknowns
-    NamedTuple{keys(guess)}(map(n -> _algebraic_array(ia[n], S, n), keys(guess)))
+    extra = setdiff(keys(ia), keys(guess))
+    isempty(extra) || throw(ArgumentError("`is_algebraic` contains names that are not in the initial guess: $(collect(extra)); valid names are $(collect(keys(guess)))"))
+    # follow the order of the guess, so the flags line up with the right unknowns; omitted
+    # unknowns are not algebraic
+    NamedTuple{keys(guess)}(map(n -> _algebraic_array(get(ia, n, false), S, n), keys(guess)))
 end
 
 function _algebraic_array(value, S, name)

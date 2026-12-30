@@ -22,7 +22,8 @@ from the initial guess,
 ```
 
 Each step is a nonlinear equation in ``y_{n+1}``, solved by Newton's method by default (the
-*inner* solve). Equations marked as algebraic (`is_algebraic`) have no time-step term.
+*inner* solve). Equations marked as algebraic, e.g. `is_algebraic = (; p = true)`, have no time-step
+term. In a stationary problem, this is equivalent to setting `Δ = Inf` for that unknown.
 
 The step size `Δ` sets how cautious the iteration is. When `Δ` is small, ``y_{n+1}`` stays close
 to ``y_n``: the step is safe, but progress is slow. When `Δ` is large, the time-step term becomes
@@ -259,7 +260,7 @@ so `Δ`, `scale`, `minΔ`, `maxΔ`, and `max_residual_growth` are rejected.
 | `verbose` | `true` | print the problem summary, the iteration table, and a convergence summary; failures warn even when `false` |
 | `warn` | `true` | warn when the solve does not converge; pass `false` if you check `result.converged` yourself |
 | `lower_bound`, `upper_bound` | `-Inf`, `Inf` | bounds for variational inequalities (see [Optimal stopping](boundary_conditions.md#Optimal-stopping-(free-boundaries))) |
-| `is_algebraic` | all `false` | mark equations with no time derivative (static/algebraic conditions) |
+| `is_algebraic` | all `false` | mark equations with no time derivative (static/algebraic conditions), e.g. `(; p = true)` |
 
 ## When a solve fails
 

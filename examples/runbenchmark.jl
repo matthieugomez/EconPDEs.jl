@@ -22,5 +22,5 @@ include(joinpath(EXAMPLES_DIR, "asset_pricing", "garleanu_panageas.jl"))
 
 # System of 3 PDEs with 2 state variables
 include(joinpath(EXAMPLES_DIR, "asset_pricing", "di_tella.jl"))
-@time pdesolve(m, stategrid, guess; is_algebraic = (; pA = false, pB = false, p = true), Δ = 1e-3)
+@time pdesolve(m, stategrid, guess; is_algebraic = (; p = true), Δ = 1e-3)
 # 0.862607 seconds (686.11 k allocations: 989.267 MiB, 5.97% gc time, 7.91% compilation time)

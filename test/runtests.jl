@@ -520,6 +520,12 @@ end
     # relaxing the forward-written price equation backward is diagnosed per unknown
     @test_logs (:warn, r"equation for `p`") match_mode=:any pdesolve(forward_price, grid, guess; Δ = (; v = 1.0, p = 2.0), maxiters = 1, verbose = false, warn = false)
 
+    # omitted unknowns are not algebraic, and an algebraic equation is the same as an infinite step
+    result_alg = pdesolve(forward_price, grid, guess; is_algebraic = (; p = true), verbose = false)
+    @test result_alg.converged
+    @test result_alg.solution.p == pdesolve(forward_price, grid, guess; is_algebraic = (; v = false, p = true), verbose = false).solution.p
+    @test result_alg.solution.p == pdesolve(forward_price, grid, guess; Δ = (; v = 1.0, p = Inf), verbose = false).solution.p
+
     # NamedTuple validation: unknown names and zero entries are rejected
     @test_throws ArgumentError pdesolve(forward_price, grid, guess; Δ = (; bogus = 1.0), verbose = false)
     @test_throws ArgumentError pdesolve(forward_price, grid, guess; Δ = (; v = 1.0, p = 0.0), verbose = false)

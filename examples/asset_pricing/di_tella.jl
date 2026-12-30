@@ -151,7 +151,7 @@ end
 #
 # `pdesolve` solves the stationary system, with `p` marked as algebraic:
 
-result = pdesolve(m, stategrid, guess; is_algebraic = (; pA = false, pB = false, p = true))
+result = pdesolve(m, stategrid, guess; is_algebraic = (; p = true))
 
 # ## The solution
 #

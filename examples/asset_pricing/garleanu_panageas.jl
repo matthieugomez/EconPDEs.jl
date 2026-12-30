@@ -33,7 +33,7 @@ Base.@kwdef struct GarleanuPanageasModel
     δ2::Float64 = 0.0611   # decay rate of second labor-income component
     ω::Float64 = 0.92      # labor share of aggregate output
     function GarleanuPanageasModel(γA, ψA, γB, ψB, ρ, δ, νA, μ, σ, B1, δ1, B2, δ2, ω)
-        ## Normalize the labor-income loadings once, at construction, so the newborn's human capital is one.
+        ## Normalize the labor-income loadings once, at construction, so aggregate labor income is a share ω of output.
         scale = δ / (δ + δ1) * B1 + δ / (δ + δ2) * B2
         new(γA, ψA, γB, ψB, ρ, δ, νA, μ, σ, B1 / scale, δ1, B2 / scale, δ2, ω)
     end
@@ -79,7 +79,6 @@ function (m::GarleanuPanageasModel)(state::NamedTuple, u::NamedTuple)
     iter = 0
     @label start
     Γ = 1 / (x / γA + (1 - x) / γB)
-    p = x * pA + (1 - x) * pB
     σx = σ * x * (Γ / γA - 1) / (1 + Γ * x * (1 - x) / (γA * γB) * ((1 - γB * ψB) / (ψB - 1) * (pBx / pB) - (1 - γA * ψA) / (ψA - 1) * (pAx / pA)))
     σpA = pAx / pA * σx
     σpB = pBx / pB * σx

@@ -40,10 +40,10 @@ m = AchdouHanLasryLionsMollModel_Diffusion()
 # ## Defining the grid
 #
 # We define the grid, a `NamedTuple` keyed by the state variables ``y`` and ``a``. Income spans
-# the bulk of its ergodic (Gamma) distribution; assets run from the borrowing limit ``a_{\min}``
+# the bulk of its ergodic (normal) distribution; assets run from the borrowing limit ``a_{\min}``
 # up to ``a_{\max}``.
 
-distribution = Gamma(2 * m.κy * m.ybar / m.σy^2, m.σy^2 / (2 * m.κy))
+distribution = Normal(m.ybar, m.σy / sqrt(2 * m.κy))
 stategrid = (; y = range(quantile(distribution, 0.001), quantile(distribution, 0.999), length = 10),
                         a =  range(m.amin, m.amax, length = 1000)
                         )
@@ -66,12 +66,13 @@ guess = (; v = [(m.ρ / m.γ + (1 - 1 / m.γ) * m.r)^(-m.γ) * (a + y / m.r)^(1 
 # Income drift is exogenous, so its derivative is upwinded on the sign of ``\mu_y``. The asset
 # drift ``\mu_a = y + r a - c`` is endogenous: we try the forward derivative, fall back to the
 # backward one, and — when both fail or the borrowing constraint binds — set ``\mu_a = 0`` and
-# consume out of income and interest. We save the resulting saving rate ``\mu_a`` on the grid.
+# consume out of income and interest. We save the resulting saving rate ``\mu_a`` and consumption
+# ``c`` on the grid.
 
 function (m::AchdouHanLasryLionsMollModel_Diffusion)(state::NamedTuple, u::NamedTuple)
-    (; κy, σy, ybar, r, ρ, γ, amin, amax) = m
+    (; κy, σy, ybar, r, ρ, γ, amin) = m
     (; y, a) = state
-    (; v, vy_up, vy_down, va_up, va_down, vyy, vaa) = u
+    (; v, vy_up, vy_down, va_up, va_down, vyy) = u
     μy = κy * (ybar - y)
     ## Newton can try negative marginal values, so cap implied consumption instead of flooring derivatives.
     cmax = 100.0 * (y + r * max(a, 0.0))
@@ -113,8 +114,7 @@ result = pdesolve(m, stategrid, guess, Δ = Inf)
 
 # ## The solution
 #
-# We plot policies against assets for three income levels (low, median, high). Consumption is
-# recovered from the budget identity ``c = y + r a - \mu_a``.
+# We plot policies against assets for three income levels (low, median, high).
 
 as = stategrid[:a]
 ys = stategrid[:y]

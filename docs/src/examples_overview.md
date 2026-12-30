@@ -10,7 +10,7 @@ example adds beyond the baseline workflow — nothing, for the simplest ones.
 | [Neoclassical growth](examples/neoclassical_growth.md) | |
 | [Consumption–saving: two income states](examples/consumption_saving/consumption_saving_two_income.md) | borrowing constraint + Poisson switching (two unknown functions) |
 | [Consumption–saving: diffusion income](examples/consumption_saving/consumption_saving_diffusion_income.md) | 2D + borrowing constraint |
-| [Consumption–saving: risky asset](examples/consumption_saving/consumption_saving_risky_asset.md) | 2D + borrowing constraint + custom boundary conditions (`bc`) |
+| [Consumption–saving: risky asset](examples/consumption_saving/consumption_saving_risky_asset.md) | 2D + borrowing constraint + portfolio choice |
 | [Wang–Wang–Yang: liquidity management](examples/consumption_saving/wang_wang_yang.md) | borrowing constraint + custom boundary conditions (`bc`) |
 | [Campbell–Cochrane: habit](examples/asset_pricing/campbell_cochrane.md) | |
 | [Wachter: rare disasters](examples/asset_pricing/wachter.md) | |

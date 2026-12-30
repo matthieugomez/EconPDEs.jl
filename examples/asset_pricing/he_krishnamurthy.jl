@@ -68,15 +68,19 @@ function (model::HeKrishnamurthy)(state::NamedTuple, u::NamedTuple)
   @label start
   ## market clearing for goods gives x / pS + (1 - x) * ρ = (1 + l) / p
   ## This allows to obtain p (and its derivatives) in terms of pS (and its derivatives)
-  p = (1 + l) / (x / pS + (1 - x) * ρ)
-  px = - (1 + l) / (x / pS + (1 - x) * ρ)^2 * (1 / pS - ρ - x / pS^2 * pSx)
-  pxx = - (1 + l) / (x / pS + (1 - x) * ρ)^2 * (- 1 / pS^2 * pSx - 1 / pS^2 * pSx - x / pS^2 * pSxx + 2 * x / pS^3 * pSx^2) + 2 * (1 + l) / (x / pS + (1 - x) * ρ)^3 * (1 / pS - ρ - x / pS^2 * pSx)^2
+  ## cw is the aggregate consumption-wealth ratio x / pS + (1 - x) * ρ
+  cw = x / pS + (1 - x) * ρ
+  cwx = 1 / pS - ρ - x / pS^2 * pSx
+  cwxx = - 2 / pS^2 * pSx - x / pS^2 * pSxx + 2 * x / pS^3 * pSx^2
+  p = (1 + l) / cw
+  px = - (1 + l) / cw^2 * cwx
+  pxx = - (1 + l) / cw^2 * cwxx + 2 * (1 + l) / cw^3 * cwx^2
 
   αI = 1 / (1 - λ * (1 - x))
   if x * (1 + m) * αI < 1
     αI = 1 / (x * (1 + m))
   end
-  ## we have the usual feeback loop between asset prices and wealth
+  ## we have the usual feedback loop between asset prices and wealth
   ## σx = x * (αI - 1) * (σ + σp)
   σx = x * (αI - 1) * σ / (1 -  x * (αI - 1) * px / p)
   σpS = pSx / pS * σx
@@ -94,7 +98,7 @@ function (model::HeKrishnamurthy)(state::NamedTuple, u::NamedTuple)
   r = 1 / p + g + μp + σ * σp - κ * σR
   σCS = κ / γ
   μCS = (r - ρ) / γ + (1 + 1 / γ) / (2 * γ) * κ^2
-  pSt = - (1 / pS + μCS + μpS + σCS * σpS - r - κ * (σCS + σpS))
+  pSt = - pS * (1 / pS + μCS + μpS + σCS * σpS - r - κ * (σCS + σpS))
   μR = r + κ * σR
   σI = αI * σR
   (; pSt), (; pS, p, r, κ, σp, μR, σR, αI, μx, σx, x, px, pxx, σI)

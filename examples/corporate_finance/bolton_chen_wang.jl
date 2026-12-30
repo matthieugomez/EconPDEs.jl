@@ -61,7 +61,7 @@ guess = (; v = stategrid[:w])
 # forward (`vw_up`) where the drift is positive, backward (`vw_down`) where it is negative.
 
 function (m::BoltonChenWangModel)(state::NamedTuple, u::NamedTuple)
-  (; r, δ, A, σ, θ, λ, l, γ, ϕ) = m
+  (; r, δ, A, σ, θ, λ) = m
   (; w) = state
   (; v, vw_up, vw_down, vww) = u
   vw = vw_up
@@ -85,23 +85,27 @@ end
 result = pdesolve(m, stategrid, guess; bc = (; vw = (1.5, 1.0)))
 
 # The guessed slopes are only a starting point. We then use `NLsolve` to find the boundary slopes
-# that satisfy the value-matching and optimality conditions of Bolton–Chen–Wang (2009) — one at
-# the refinancing boundary (marginal value of cash ``1+\gamma``) and one at the payout boundary
-# (marginal value of cash ``1``) — and re-solve at the fixed point.
+# that satisfy the value-matching and optimality conditions of Bolton–Chen–Wang (2009) — one for
+# refinancing (at ``w = 0`` the firm raises cash up to the ratio where its marginal value is
+# ``1+\gamma``) and one for payout (the marginal value of cash falls to ``1``, its minimum) — and
+# re-solve at the fixed point.
 
 function f(m, x, stategrid, y)
   result = pdesolve(m, stategrid, y; bc = (; vw = (x[1], x[2])), verbose = false)
   v, vw, w = result.saved.v, result.saved.vw, result.saved.w
   out = zeros(2)
-  mi = argmin(abs.(1 + m.γ .- vw))
-  out[1] =  v[mi] - m.ϕ - (1 + m.γ) * w[mi] - v[1]
-  wi = argmin(abs.(1 .- vw))
-  i = 1 / m.θ * (v[wi] - w[wi] - 1)
-  out[2] = m.r * v[wi] - (i - m.δ) * (v[wi] - w[wi]) - ((m.r - m.λ) * w[wi] + m.A - i - m.θ * i^2 / 2)
+  ## interpolate the point where vw = 1 + γ, so that the conditions vary smoothly with the slopes
+  mi = findfirst(<=(1 + m.γ), vw)
+  weight = (vw[mi - 1] - (1 + m.γ)) / (vw[mi - 1] - vw[mi])
+  wm = (1 - weight) * w[mi - 1] + weight * w[mi]
+  vm = (1 - weight) * v[mi - 1] + weight * v[mi]
+  out[1] = vm - m.ϕ - (1 + m.γ) * wm - v[1]
+  out[2] = minimum(vw) - 1
   return out
 end
 
-newsol = nlsolve(x -> f(m, x, stategrid, guess), [1.0,  1.0])
+newsol = nlsolve(x -> f(m, x, stategrid, guess), [1.5,  1.0])
+@assert converged(newsol)
 result = pdesolve(m, stategrid, guess; bc = (; vw = (newsol.zero[1], newsol.zero[2])))
 
 # ## The solution
@@ -110,11 +114,13 @@ result = pdesolve(m, stategrid, guess; bc = (; vw = (newsol.zero[1], newsol.zero
 # internal cash is worth more than one (``v'(w)>1``) because external finance is costly, and this
 # marginal value declines as the buffer grows. Investment ``i(w)`` rises with cash, so a cash-poor
 # firm underinvests — internal liquidity, not just fundamentals, drives real investment. Both
-# panels use the solution at the boundary slopes pinned down by `NLsolve`.
+# panels use the solution at the boundary slopes pinned down by `NLsolve`, up to the payout
+# boundary: beyond it, the firm pays out any extra cash.
 
-ws = stategrid[:w]
-v = result.saved.v
-vw = result.saved.vw
+payout = argmin(result.saved.vw)
+ws = stategrid[:w][1:payout]
+v = result.saved.v[1:payout]
+vw = result.saved.vw[1:payout]
 i = (v ./ vw .- ws .- 1) ./ m.θ
 p1 = plot(ws, v; xlabel = "cash–capital ratio w", ylabel = "firm value v(w)", legend = false)
 p2 = plot(ws, i; xlabel = "cash–capital ratio w", ylabel = "investment rate i(w)", legend = false)

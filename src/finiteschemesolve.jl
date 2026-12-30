@@ -73,39 +73,13 @@ function _sparse_fd_setup(jac_prototype, y, colorvec = nothing; force_diagonal =
     return J0c, fdcache
 end
 
-_has_dynamic_rows(is_algebraic::Bool) = !is_algebraic
-_has_dynamic_rows(is_algebraic) = any(!, is_algebraic)
-
-# A row is relaxed when it is dynamic and its pseudo-time step is finite; only relaxed
-# rows receive the 1/Δ diagonal, so only they force structural diagonal entries.
-_has_relaxed_rows(Δ::Real, is_algebraic) = isfinite(Δ) && _has_dynamic_rows(is_algebraic)
-function _has_relaxed_rows(Δ::AbstractVector, is_algebraic)
-    for i in eachindex(Δ)
-        if is_algebraic isa Bool
-            dynamic_row = !is_algebraic
-        else
-            dynamic_row = !is_algebraic[i]
-        end
-        dynamic_row && isfinite(Δ[i]) && return true
+# HJBVI bounds are mixed complementarity conditions. The minmax residual is zero exactly when
+# F_i(y) = 0 in the interior, F_i(y) >= 0 at a lower bound, or F_i(y) <= 0 at an upper bound.
+function _apply_minmax_mcp_residual!(residual, y, lower_bound, upper_bound)
+    @inbounds for i in eachindex(residual, y, lower_bound, upper_bound)
+        residual[i] = min(max(residual[i], y[i] - upper_bound[i]), y[i] - lower_bound[i])
     end
-    return false
-end
-
-function _add_implicit_diagonal!(J, Δ, is_algebraic)
-    @inbounds for i in 1:min(size(J)...)
-        if is_algebraic isa Bool
-            dynamic_row = !is_algebraic
-        else
-            dynamic_row = !is_algebraic[i]
-        end
-        dynamic_row || continue
-        Δi = Δ isa Real ? Δ : Δ[i]
-        # ±Inf entries are undamped rows; a negative Δi is a forward-relaxed row and
-        # contributes a negative diagonal, matching its negative residual diagonal
-        isfinite(Δi) || continue
-        J[i, i] += inv(Δi)
-    end
-    return J
+    return residual
 end
 
 function _apply_minmax_mcp_jacobian!(J, residual, y, lower_bound, upper_bound)
@@ -145,16 +119,16 @@ function _newtonstep(residual!, jac, jac_prototype, y0, alg::Symbol; maxiters, a
         end
         final_residual = similar(result.zero)
         residual!(final_residual, result.zero)
-        return result.zero, norm(final_residual) / length(final_residual)
+        return result.zero, norm(final_residual, Inf)
     catch err
         # A singular Jacobian can simply mean that the pseudo-time step is too large, and
-        # a non-finite residual that the model runs into mid-continuation means the step
-        # went too far. Both are reported as a failed inner solve — Inf for a singular
-        # Jacobian, NaN for a non-finite residual — so the continuation shrinks Δ and
-        # retries instead of surfacing NLsolve's exception (which lists raw equation
-        # indices that mean nothing to a `pdesolve` caller).
+        # a model that returns a non-finite residual or leaves its domain mid-continuation
+        # (Julia throws a DomainError for the log or a fractional power of a negative
+        # number) means the step went too far. Both are reported as a failed inner solve —
+        # Inf for a singular Jacobian, NaN for a model evaluated outside its domain — so
+        # the continuation shrinks Δ and retries instead of surfacing the exception.
         err isa SingularException && return y0, Inf
-        err isa IsFiniteException && return y0, NaN
+        err isa Union{IsFiniteException, DomainError} && return y0, NaN
         rethrow()
     end
 end
@@ -167,10 +141,17 @@ function implicit_timestep(G!, ypost, Δ; is_algebraic = fill(false, size(ypost)
     _reject_removed_solver_keywords(kwargs)
     # Any non-default bound turns the implicit solve into a mixed complementarity problem.
     has_bounds = any(x -> x != -Inf, lower_bound) || any(x -> x != Inf, upper_bound)
-    force_diagonal = has_bounds || _has_relaxed_rows(Δ, is_algebraic)
+    # Direction of each equation's false transient: +1 backward, -1 forward, 0 algebraic
+    # (no time derivative). `damping` is the coefficient of `y - ypost` in the implicit step:
+    # zero for algebraic equations and for undamped ones (infinite Δ), negative for
+    # forward-relaxed ones, matching their negative residual diagonal.
+    direction = ifelse.(is_algebraic, 0.0, sign.(Δ))
+    damping = similar(ypost)
+    damping .= direction ./ abs.(Δ)
+    force_diagonal = has_bounds || any(!iszero, damping)
     function G_helper!(ydot, y)
         G!(ydot, y)
-        ydot .-= .!is_algebraic .* (ypost .- y) ./ Δ
+        ydot .-= damping .* (ypost .- y)
         return nothing
     end
 
@@ -187,15 +168,17 @@ function implicit_timestep(G!, ypost, Δ; is_algebraic = fill(false, size(ypost)
     if jac !== nothing
         function analytic_implicit_jac!(J, y)
             jac(J, y)
-            _add_implicit_diagonal!(J, Δ, is_algebraic)
-            _try_run_monotonicity_check!(monotonicity_check, J, y, Δ, is_algebraic)
+            for i in eachindex(damping)
+                iszero(damping[i]) || (J[i, i] += damping[i])
+            end
+            _run_monotonicity_check!(monotonicity_check, J, damping, direction)
             return J
         end
         implicit_jac = analytic_implicit_jac!
     elseif fdcache !== nothing
         function fd_implicit_jac!(J, y)
             finite_difference_jacobian!(J, G_helper!, y, fdcache)
-            _try_run_monotonicity_check!(monotonicity_check, J, y, Δ, is_algebraic)
+            _run_monotonicity_check!(monotonicity_check, J, damping, direction)
             return J
         end
         implicit_jac = fd_implicit_jac!
@@ -204,14 +187,9 @@ function implicit_timestep(G!, ypost, Δ; is_algebraic = fill(false, size(ypost)
     solve_residual! = G_helper!
     solve_jac = implicit_jac
     if has_bounds
-        # HJBVI bounds are mixed complementarity conditions. The minmax residual is zero
-        # exactly when F_i(y) = 0 in the interior, F_i(y) >= 0 at a lower bound, or
-        # F_i(y) <= 0 at an upper bound.
         function mcp_residual!(ydot, y)
             G_helper!(ydot, y)
-            @inbounds for i in eachindex(ydot, y, lower_bound, upper_bound)
-                ydot[i] = min(max(ydot[i], y[i] - upper_bound[i]), y[i] - lower_bound[i])
-            end
+            _apply_minmax_mcp_residual!(ydot, y, lower_bound, upper_bound)
             return nothing
         end
 
@@ -227,9 +205,11 @@ function implicit_timestep(G!, ypost, Δ; is_algebraic = fill(false, size(ypost)
             solve_jac = analytic_mcp_jac!
         elseif fdcache !== nothing
             function fd_mcp_jac!(J, y)
-                if monotonicity_check !== nothing
+                # the check reads the Jacobian without bounds, which costs an extra
+                # differentiation: skip it once the check has nothing left to report
+                if _is_check_pending(monotonicity_check)
                     finite_difference_jacobian!(J, G_helper!, y, fdcache)
-                    _try_run_monotonicity_check!(monotonicity_check, J, y, Δ, is_algebraic)
+                    _run_monotonicity_check!(monotonicity_check, J, damping, direction)
                 end
                 finite_difference_jacobian!(J, mcp_residual!, y, fdcache)
                 return J
@@ -301,13 +281,16 @@ so most users should call `pdesolve` instead. It returns the tuple `(y, residual
 * `is_algebraic`: `Bool` per entry of `y0`, marking algebraic (no time-derivative) equations.
 * `lower_bound`, `upper_bound`: lower/upper bounds on `y`. When any bound is finite, the
   problem is solved with the minmax mixed-complementarity reformulation.
-* `abstol = sqrt(eps())`: convergence tolerance on the residual norm.
+* `abstol = sqrt(eps())`: convergence tolerance on the residual norm, which is the largest
+  residual (in absolute value) across equations. With bounds, the residual is the minmax
+  one: it counts violated bounds, but not the residual of an equation whose bound binds.
 * `verbose = true`: print one line per pseudo-transient time step (`Iter`, `TimeStep`,
-  `Residual`) and a final convergence summary. A ✗ in place of the residual means the
-  inner nonlinear solve failed at that `Δ`: no step is taken (so there is no residual to
-  show) and it is retried with `Δ/10` — the unusual causes, a `NaN` from the model or a
-  singular Jacobian, are flagged in parentheses. With `verbose = false` a successful
-  solve prints nothing; convergence failures are still reported with `@warn`.
+  `Residual`) and a final convergence summary. A ✗ in place of the residual means that the
+  step was rejected and is retried with `Δ/10`, either because the inner nonlinear solve
+  failed or because the residual grew by more than `max_residual_growth`. The unusual causes
+  (a model that returns `NaN` or leaves its domain, a singular Jacobian, a residual that grew
+  too much) are flagged in parentheses. With `verbose = false` a successful solve prints
+  nothing; convergence failures are still reported with `@warn`.
 * `warn = true`: report convergence failures with `@warn` even when `verbose = false`,
   so solves embedded in silenced loops (e.g. estimation) still surface failures. Pass
   `warn = false` when the caller inspects convergence itself and a failure is an
@@ -326,7 +309,8 @@ so most users should call `pdesolve` instead. It returns the tuple `(y, residual
   a relative profile: the continuation scales all of them by one common adaptive factor.
 * `scale = 10.0`: growth factor for the time step. After a successful step that reduces the
   residual, `Δ` is multiplied by `scale * (old residual / new residual)`, and `scale`
-  compounds across consecutive improving steps. After a failed inner solve, `Δ` is divided
+  compounds across consecutive improving steps. This rule uses the root mean square of the
+  residual across equations, not the largest residual that `abstol` applies to. After a failed inner solve, `Δ` is divided
   by 10 and its regrowth is capped at half the failed `Δ`, so a `Δ` that just failed is not
   immediately retried; the cap relaxes by `scale` with each subsequent successful step.
 * `minΔ = 1e-9`, `maxΔ = Inf`: bounds on the time step. The solve stops when `Δ < minΔ`
@@ -334,13 +318,14 @@ so most users should call `pdesolve` instead. It returns the tuple `(y, residual
   vector `Δ`, the bounds — like the `TimeStep` column of the verbose output — refer to
   the smallest finite `|Δ|` entry.
 * `max_residual_growth = 10.0`: guard on accepted steps. A step whose inner solve
-  converges but whose stationary residual exceeds `max_residual_growth` times the
-  previous residual (a blowup, or a `NaN`, which counts as infinite growth) is reverted
+  converges but whose stationary residual (root mean square across equations) exceeds
+  `max_residual_growth` times the previous one (a blowup, or a `NaN`, which counts as infinite growth) is reverted
   and retried with a smaller `Δ` instead of accepted. The default is deliberately loose:
   a false transient may legitimately increase the residual along the way, and rejecting
   every worsening step can deadlock the continuation at `minΔ`.
-* `inner_maxiters = 10`, `inner_abstol = sqrt(eps())`, `inner_verbose = false`: iteration
-  limit, tolerance, and verbosity for each implicit time step (the inner solve).
+* `inner_maxiters = 10`, `inner_abstol = min(abstol, sqrt(eps()))`, `inner_verbose = false`:
+  iteration limit, tolerance, and verbosity for each implicit time step (the inner solve).
+  An `inner_abstol` above `abstol` can stall the continuation before it reaches `abstol`.
 * `jac = nothing`: optional in-place Jacobian of the stationary residual `G!`, with
   signature `jac(J, y)`. EconPDEs adds the pseudo-time diagonal implied by `Δ` and
   `is_algebraic` before handing the Jacobian to the nonlinear solver.
@@ -353,7 +338,7 @@ so most users should call `pdesolve` instead. It returns the tuple `(y, residual
   coloring of `jac_prototype`; pass one when it is known in closed form, as `pdesolve`
   does for its stencil pattern.
 """
-function finiteschemesolve(G!, y0; is_algebraic = fill(false, size(y0)...), lower_bound = fill(-Inf, length(y0)), upper_bound = fill(Inf, length(y0)), abstol = sqrt(eps()), verbose = true, warn = true, alg = :newton, maxiters = 100, Δ = 1.0, scale = 10.0, minΔ = 1e-9, maxΔ = Inf, max_residual_growth = 10.0, inner_maxiters = 10, inner_abstol = sqrt(eps()), inner_verbose = false, jac = nothing, jac_prototype = nothing, colorvec = nothing, monotonicity_check = nothing, kwargs...)
+function finiteschemesolve(G!, y0; is_algebraic = fill(false, size(y0)...), lower_bound = fill(-Inf, length(y0)), upper_bound = fill(Inf, length(y0)), abstol = sqrt(eps()), verbose = true, warn = true, alg = :newton, maxiters = 100, Δ = 1.0, scale = 10.0, minΔ = 1e-9, maxΔ = Inf, max_residual_growth = 10.0, inner_maxiters = 10, inner_abstol = min(abstol, sqrt(eps())), inner_verbose = false, jac = nothing, jac_prototype = nothing, colorvec = nothing, monotonicity_check = nothing, kwargs...)
     _reject_removed_solver_keywords(kwargs)
     # Δ may be one pseudo-time step for all equations or one per equation. The sign of an
     # entry sets the direction of that equation's false transient: positive marches it
@@ -368,21 +353,30 @@ function finiteschemesolve(G!, y0; is_algebraic = fill(false, size(y0)...), lowe
     # Bounds are static across pseudo-transient iterations.
     has_bounds = any(x -> x != -Inf, lower_bound) || any(x -> x != Inf, upper_bound)
     tstart = time()
+    y0 = float(y0)
     ypost = y0
     ydot = zero(y0)
     # the sparsity pattern is fixed, so build the coloring and Jacobian cache once here
     # rather than inside every implicit time step
-    force_diagonal = has_bounds || _has_relaxed_rows(Δ, is_algebraic)
+    force_diagonal = has_bounds || any(isfinite, ifelse.(is_algebraic, Inf, Δ))
     if jac === nothing
         J0c, fdcache = _sparse_fd_setup(jac_prototype, y0, colorvec; force_diagonal = force_diagonal)
     else
         J0c, _ = _normalize_jac_prototype(jac_prototype, nothing; force_diagonal = force_diagonal)
         fdcache = nothing
     end
-    # check that does not return NAN or zero
-    G!(ydot, ypost)
-    residual_norm = norm(ydot) / length(ydot)
-    isnan(residual_norm) && throw(ArgumentError("the residual function `G!` returns NaN at the initial guess `y0`"))
+    # With bounds, use the residual of the complementarity problem: an equation whose bound
+    # binds is solved even though its own residual is not zero, and a violated bound is not.
+    # Convergence is judged on the largest residual, so that no equation is left unsolved.
+    # The time step instead reacts to the root mean square, because the largest residual can
+    # rise at a single grid point while the solution improves everywhere else.
+    function stationary_residual_norms!(ydot, y)
+        G!(ydot, y)
+        has_bounds && _apply_minmax_mcp_residual!(ydot, y, lower_bound, upper_bound)
+        return norm(ydot, Inf), norm(ydot) / sqrt(length(ydot))
+    end
+    residual_norm, residual_rms = stationary_residual_norms!(ydot, ypost)
+    isfinite(residual_norm) || throw(ArgumentError("the residual function `G!` returns NaN or Inf at the initial guess `y0`"))
     if residual_norm <= abstol
         verbose && @warn "the residual at the initial guess is already below the tolerance `abstol`; returning the initial guess unchanged"
         return ypost, residual_norm
@@ -412,6 +406,7 @@ function finiteschemesolve(G!, y0; is_algebraic = fill(false, size(y0)...), lowe
         end
         stepper = SERTimeStepController(Δbase, scale, maxΔ)
         iter = 0
+        left_domain = false  # whether the last inner solve failed because of the model itself
         if verbose
             @printf "Iter TimeStep Residual\n"
             @printf "---- -------- --------\n"
@@ -419,22 +414,16 @@ function finiteschemesolve(G!, y0; is_algebraic = fill(false, size(y0)...), lowe
         while (iter < maxiters) && (stepper.Δ >= minΔ) && (residual_norm > abstol)
             iter += 1
             y, nlresidual_norm = implicit_timestep(G!, ypost, stepper.Δ .* Δrel; is_algebraic = is_algebraic, lower_bound = lower_bound, upper_bound = upper_bound, abstol = inner_abstol, verbose = inner_verbose, alg = alg, maxiters = inner_maxiters, jac = jac, jac_prototype = J0c, fdcache = fdcache, monotonicity_check = monotonicity_check, kwargs...)
-            G!(ydot, y)
-            if has_bounds
-                # only unconstrained ydot is relevant for residual_norm calculation
-                mask = lower_bound .+ eps() .<= y .<= upper_bound .- eps()
-                residual_norm, oldresidual_norm = norm(ydot .* mask) / sum(mask), residual_norm
-            else
-                residual_norm, oldresidual_norm = norm(ydot) / length(ydot), residual_norm
-            end
-            residual_norm = isnan(residual_norm) ? Inf : residual_norm
-            if nlresidual_norm <= inner_abstol && residual_norm <= max_residual_growth * oldresidual_norm
+            new_residual_norm, new_residual_rms = stationary_residual_norms!(ydot, y)
+            growth = isnan(new_residual_rms) ? Inf : new_residual_rms / residual_rms
+            left_domain = isnan(nlresidual_norm)
+            if nlresidual_norm <= inner_abstol && growth <= max_residual_growth
                 # the implicit time step is correctly solved: accept the point and grow Δ
                 if verbose
-                    @printf "%4d %8.2e %8.2e\n" iter stepper.Δ residual_norm
+                    @printf "%4d %8.2e %8.2e\n" iter stepper.Δ new_residual_norm
                 end
-                accept_step!(stepper, oldresidual_norm, residual_norm)
-                ypost, y = y, ypost
+                accept_step!(stepper, residual_rms, new_residual_rms)
+                ypost, residual_norm, residual_rms = y, new_residual_norm, new_residual_rms
             elseif nlresidual_norm <= inner_abstol
                 # the inner solve converged but the step grossly worsened the stationary
                 # residual (a blowup or NaN, not the mild non-monotonicity a false
@@ -443,23 +432,20 @@ function finiteschemesolve(G!, y0; is_algebraic = fill(false, size(y0)...), lowe
                 # price feedback), rejecting every worsening step deadlocks Δ at minΔ,
                 # whereas riding out the drift lets the controller regrow Δ and escape.
                 if verbose
-                    growth = residual_norm / oldresidual_norm
                     growth_text = isfinite(growth) ? @sprintf("%.1f×", growth) : "∞"
                     @printf "%4d %8.2e        ✗ (residual grew %s > max_residual_growth)\n" iter stepper.Δ growth_text
                 end
                 reject_step!(stepper)
-                residual_norm = oldresidual_norm
             else
                 if verbose
                     # ✗ sits in the residual column: the inner solve failed, so there is
                     # no new point to evaluate; only the unusual causes get a parenthetical
-                    reason = isnan(nlresidual_norm) ? " (model returned NaN)" :
+                    reason = left_domain ? " (model returned NaN or left its domain)" :
                              isinf(nlresidual_norm) ? " (singular Jacobian)" : ""
                     @printf "%4d %8.2e        ✗%s\n" iter stepper.Δ reason
                 end
                 # the implicit time step is not solved: revert and shrink Δ
                 reject_step!(stepper)
-                residual_norm = oldresidual_norm
             end
         end
         if residual_norm <= abstol
@@ -469,7 +455,12 @@ function finiteschemesolve(G!, y0; is_algebraic = fill(false, size(y0)...), lowe
         elseif stepper.Δ < minΔ
             # warn even when verbose = false (unless warn = false): solves embedded in
             # silenced loops (e.g. estimation) must still surface failures
-            warn && @warn "did not converge after $iter time steps: the pseudo-transient time step fell below `minΔ` = $minΔ (residual $(@sprintf("%.2e", residual_norm)) > tolerance $(@sprintf("%.2e", abstol))). This usually means a non-monotone finite-difference scheme (wrong upwind direction) or a poor initial guess — try `check_monotonicity = true` or a better initial guess."
+            if left_domain
+                hint = "The model returned NaN or Inf, or threw a `DomainError` (the log or a fractional power of a negative number), at every attempted step — guard the PDE function against such values, or try a better initial guess."
+            else
+                hint = "This usually means a non-monotone finite-difference scheme (wrong upwind direction) or a poor initial guess — try `check_monotonicity = true` or a better initial guess."
+            end
+            warn && @warn "did not converge after $iter time steps: the pseudo-transient time step fell below `minΔ` = $minΔ (residual $(@sprintf("%.2e", residual_norm)) > tolerance $(@sprintf("%.2e", abstol))). $hint"
         else
             warn && @warn "did not converge after $iter time steps: residual $(@sprintf("%.2e", residual_norm)) > tolerance $(@sprintf("%.2e", abstol)). If the residual was still falling, increase `maxiters`; otherwise try a better initial guess or `check_monotonicity = true`."
         end

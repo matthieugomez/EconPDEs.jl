@@ -20,11 +20,13 @@ function EconPDEs._newtonstep(residual!, jac, jac_prototype, y0,
     try
         result = NonlinearSolve.solve(problem, alg;
             maxiters = maxiters, abstol = abstol, verbose = verbose, kwargs...)
-        return result.u, norm(result.resid) / length(result.resid)
+        return result.u, norm(result.resid, Inf)
     catch err
-        # A singular Jacobian can simply mean that the pseudo-time step is too large.
-        err isa SingularException || rethrow()
-        return y0, Inf
+        # As with NLsolve, report a singular Jacobian (Inf) or a model that leaves its
+        # domain (NaN) as a failed inner solve, so that the continuation shrinks Δ.
+        err isa SingularException && return y0, Inf
+        err isa DomainError && return y0, NaN
+        rethrow()
     end
 end
 

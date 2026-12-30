@@ -52,7 +52,7 @@ stategrid = (; a = m.amin .+ range(0, (m.amax - m.amin)^(1 / 2), length = 200) .
 
 guess = (;
     vl = (m.ρ ./ m.γ .+ (1 .- 1 / m.γ) .* m.r)^(-m.γ) .* (stategrid[:a] .+ m.yl ./ m.r) .^ (1 - m.γ) ./ (1 - m.γ),
-    vh = (m.ρ ./ m.γ .+ (1 .- m.γ) .* m.r)^(-m.γ) .* (stategrid[:a] .+ m.yh ./ m.r) .^ (1 - m.γ) ./ (1 - m.γ),
+    vh = (m.ρ ./ m.γ .+ (1 .- 1 / m.γ) .* m.r)^(-m.γ) .* (stategrid[:a] .+ m.yh ./ m.r) .^ (1 - m.γ) ./ (1 - m.γ),
 )
 
 # ## Defining the PDE
@@ -66,7 +66,7 @@ guess = (;
 # borrowing constraint the drift is set to zero. We save consumption `cl`, `ch` to plot.
 
 function (m::AchdouHanLasryLionsMollModel_TwoStates)(state::NamedTuple, u::NamedTuple)
-    (; yl, yh, λlh, λhl, r, ρ, γ, amin, amax) = m
+    (; yl, yh, λlh, λhl, r, ρ, γ, amin) = m
     (; a) = state
     (; vl, vla_up, vla_down, vh, vha_up, vha_down) = u
     clmax = 100.0 * (yl + r * max(a, 0.0))
@@ -121,7 +121,8 @@ result = pdesolve(m, stategrid, guess)
 #
 # Consumption rises with wealth in both income states and is higher when income is high (left).
 # The saving rate (right) is pinned at zero at the borrowing limit for the low-income household —
-# which is forced to consume its income ``y_l + r a`` — and turns positive as wealth rises.
+# which is forced to consume its income ``y_l + r a`` — and negative above it: the household runs
+# down its wealth while income is low, and saves while income is high.
 
 as = stategrid[:a]
 idx = 1:div(length(as), 3)          # left third of the asset grid, where the curvature is

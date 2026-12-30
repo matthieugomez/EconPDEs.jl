@@ -56,7 +56,8 @@ m = NeoclassicalGrowthModel()
 # \qquad \phi = 1 - \frac{1}{\gamma}.
 # ```
 #
-# The closed-form instance is used only as a validation benchmark.
+# This closed-form instance is the one we solve below, so that the numerical solution can be
+# checked against it.
 
 γ_benchmark = 4.0
 m_benchmark = NeoclassicalGrowthModel(;

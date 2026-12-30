@@ -26,18 +26,19 @@ function MonotonicityChecker(stategrid::StateGrid, @nospecialize(guess); tol = 1
     )
 end
 
-function _run_monotonicity_check!(checker, J, y, Δ, is_algebraic)
-    checker === nothing && return nothing
-    _check_sign_convention!(checker, J, Δ, is_algebraic)
-    checker.check_stencils && _check_monotonicity!(checker, J)
-    return nothing
-end
+# Whether the checker still has something to look for: the sign convention is checked only
+# once, and the stencils until the warning limit is reached.
+_is_check_pending(::Nothing) = false
+_is_check_pending(checker::MonotonicityChecker) = !checker.disabled &&
+    (!checker.sign_checked || (checker.check_stencils && !checker.suppressed))
 
-function _try_run_monotonicity_check!(checker, J, y, Δ, is_algebraic)
-    checker === nothing && return nothing
-    checker.disabled && return nothing
+# `J` is the Jacobian of the implicit time step (without bounds). `direction` and `damping`
+# describe the time derivative of each equation; see `implicit_timestep`.
+function _run_monotonicity_check!(checker, J, damping, direction)
+    _is_check_pending(checker) || return nothing
     try
-        _run_monotonicity_check!(checker, J, y, Δ, is_algebraic)
+        _check_sign_convention!(checker, J, damping)
+        checker.check_stencils && _check_monotonicity!(checker, J, direction)
     catch err
         checker.disabled = true
         @debug "Monotonicity diagnostic failed; continuing without diagnostics" exception = (err, catch_backtrace())
@@ -54,9 +55,8 @@ end
 # — whereas genuinely expansive feedback flips scattered points only. Checked once, on the
 # first assembled Jacobian, per unknown. Undamped rows (infinite Δ) are skipped: a stationary
 # nonlinear solve is sign-agnostic, so either sign is then legitimate.
-function _check_sign_convention!(checker::MonotonicityChecker, J, Δ, is_algebraic)
+function _check_sign_convention!(checker::MonotonicityChecker, J, damping)
     checker.sign_checked && return nothing
-    Δ isa Real && !isfinite(Δ) && return nothing
     checker.sign_checked = true
     n = prod(checker.ysize)
     (size(J, 1) == n && size(J, 2) == n) || return nothing
@@ -65,19 +65,16 @@ function _check_sign_convention!(checker::MonotonicityChecker, J, Δ, is_algebra
     nwrong = zeros(Int, nfuns)
     nchecked = zeros(Int, nfuns)
     for i in 1:n
-        is_algebraic[i] && continue
-        Δi = Δ isa Real ? Δ : Δ[i]
-        isfinite(Δi) || continue
-        # the assembled Jacobian is that of the implicit time step, which adds 1/Δ to
-        # relaxed diagonal entries; remove it to recover the residual's own diagonal
-        d = J[i, i] - 1 / Δi
+        iszero(damping[i]) && continue
+        # remove the implicit time step from the diagonal to recover the residual's own
+        d = J[i, i] - damping[i]
         abs(d) > checker.tol || continue
         k = (i - 1) ÷ npoints + 1
         nchecked[k] += 1
-        sign(d) == sign(Δi) || (nwrong[k] += 1)
+        sign(d) == sign(damping[i]) || (nwrong[k] += 1)
     end
-    if Δ isa Real && Δ > 0 && sum(nchecked) > 0 && nwrong == nchecked
-        # uniform positive Δ: keep the single time-honored diagnosis for the whole system
+    if all(>=(0), damping) && sum(nchecked) > 0 && nwrong == nchecked
+        # every equation is marched backward: one diagnosis for the whole system
         @warn "The residual Jacobian has a negative diagonal at every grid point: the PDE function most likely returns `RHS - ρv` instead of `-(RHS - ρv)`, which makes the false transient unstable (the solve typically diverges from iteration 1). Flip the sign of the returned time derivative."
         return nothing
     end
@@ -89,7 +86,9 @@ function _check_sign_convention!(checker::MonotonicityChecker, J, Δ, is_algebra
     return nothing
 end
 
-function _check_monotonicity!(checker::MonotonicityChecker, J)
+# A backward-marched equation is monotone when its spatial off-diagonal entries are ≤ 0, a
+# forward-relaxed one when they are ≥ 0. An algebraic equation has no monotonicity sign.
+function _check_monotonicity!(checker::MonotonicityChecker, J, direction)
     checker.max_warnings <= 0 && return nothing
     (checker.suppressed && length(checker.warned) >= checker.max_warnings) && return nothing
 
@@ -101,11 +100,10 @@ function _check_monotonicity!(checker::MonotonicityChecker, J)
     J_sparse = J isa SparseMatrixCSC ? J : sparse(J)
     rows, cols, vals = findnz(J_sparse)
     for k in eachindex(vals)
-        val = vals[k]
-        val > checker.tol || continue
-
         row = rows[k]
         col = cols[k]
+        val = vals[k] * direction[row]
+        val > checker.tol || continue
         row == col && continue
         (row, col) in checker.warned && continue
 
@@ -119,7 +117,7 @@ function _check_monotonicity!(checker::MonotonicityChecker, J)
         end
 
         push!(checker.warned, (row, col))
-        _warn_nonmonotone(checker, rowI, colI, val)
+        _warn_nonmonotone(checker, rowI, colI, vals[k], val)
     end
     return nothing
 end
@@ -137,9 +135,9 @@ function _is_spatial_neighbor(checker::MonotonicityChecker, rowI::CartesianIndex
     return changed
 end
 
-function _warn_nonmonotone(checker::MonotonicityChecker, rowI::CartesianIndex, colI::CartesianIndex, residual_weight)
+function _warn_nonmonotone(checker::MonotonicityChecker, rowI::CartesianIndex, colI::CartesianIndex, residual_jacobian, weight)
     varname = checker.ynames[rowI[ndims(checker.stategrid) + 1]]
-    @warn "Non-monotone finite-difference stencil detected: positive residual off-diagonal implies a negative generator weight" variable=varname state=_format_state(checker, rowI) neighbor=_format_neighbor(checker, rowI, colI) residual_jacobian=residual_weight generator_weight=-residual_weight stencil_hint=_format_stencil_hint(checker, rowI, colI, varname)
+    @warn "Non-monotone finite-difference stencil detected: a neighboring grid point has a negative generator weight" variable=varname state=_format_state(checker, rowI) neighbor=_format_neighbor(checker, rowI, colI) residual_jacobian=residual_jacobian generator_weight=-weight stencil_hint=_format_stencil_hint(checker, rowI, colI, varname)
     return nothing
 end
 

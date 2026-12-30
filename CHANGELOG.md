@@ -4,6 +4,92 @@ All notable changes to EconPDEs.jl are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/), and the project follows
 [semantic versioning](https://semver.org/).
 
+## [3.1.1] — 2026-12-30
+
+### Changes to Results
+
+- In models with two or more states, `bc` is now stored separately for each state. The
+  boundary derivative given for one state used to overwrite those of the other states at
+  the corners of the grid, including states left out of `bc`.
+- Cross derivatives now use `bc` at the boundary of the grid. They used to treat every
+  boundary as reflecting.
+- In time-dependent problems, the implicit step that solves for `τs[i]` now evaluates the
+  equation at `τs[i]`. It used to evaluate it at the later date `τs[i+1]`, so solutions with
+  time-varying coefficients lagged by one step. `residual_norm[i]` now belongs to `τs[i]`,
+  and is zero at the terminal date.
+- Convergence is now tested on the largest residual across equations. The previous norm
+  (the 2-norm divided by the number of equations) shrank with the grid, so fine grids
+  stopped early. `residual_norm` and the printed residuals report the new norm. The time
+  step still adapts to an average, the root mean square.
+- With `lower_bound` or `upper_bound`, the residual is now the distance to the
+  complementarity condition. Solves with bounds far from zero, or with a bound that binds
+  everywhere, used to report a failure to converge, and a guess that solved the equation
+  but violated the bound was returned as converged.
+- `inner_abstol` now defaults to `min(abstol, sqrt(eps()))`, so an `abstol` below `sqrt(eps())`
+  can be reached. In time-dependent problems, an `inner_abstol` looser than `abstol` sets the
+  tolerance used for `converged`.
+
+### Improvements
+
+- State grids must be finite and strictly increasing, with at least two points. A
+  decreasing grid used to be accepted and gave wrong derivatives.
+- A `DomainError` during a solve (such as the square root of a negative number) now shrinks
+  the time step, as `NaN` already did, instead of stopping the solve.
+- A PDE function that returns `Inf` at the initial guess is reported like one that returns
+  `NaN`, with the equation and the state.
+- Integer initial guesses are converted to floating point.
+- A PDE function that can be called with both two and three arguments still receives the
+  time as its third argument, but now with a warning, because an optional third argument
+  may be a parameter.
+- Saved objects are matched by name, so branches of the PDE function may return them in
+  different orders.
+- The monotonicity check no longer warns about algebraic equations or about equations
+  relaxed forward (`Δ < 0`), and it runs once per solve with bounds rather than at every
+  iteration.
+
+### Documentation
+
+- Correct several examples, which changes their numbers:
+  - Tuckman and Vila: use the calibration of the 1991 working paper (the previous
+    values did not match it), a wider grid, 200 dates, and upwinding on the drift that
+    multiplies `Fz`.
+  - Wachter: extend the grid from `λ = 0.1` to `λ = 2`. The wealth–consumption ratio at the
+    long-run mean falls from 80 to 57.
+  - Campbell and Cochrane: add the missing `σ^2 / 2` in the growth rate of consumption.
+  - Brunnermeier and Sannikov: correct the saved second derivative `qxx`.
+  - Risky asset: correct the asymptotic condition at the top of the wealth grid, drop `bc`,
+    and use the normal distribution of income. Saving is now zero at the borrowing limit.
+  - Diffusion income: use the normal rather than the gamma distribution for the income grid.
+  - Bolton, Chen, and Wang: interpolate the refinancing point, so the search for the boundary
+    slopes converges. The payout boundary moves from 0.233 to 0.206.
+- Correct the text of the Haddad, Gomez, He and Krishnamurthy, and Leland examples, and
+  remove unused parameters (`ϕ` in `WachterModel`, `ν` in `GomezModel`) and saved objects.
+- Correct the solver documentation: step rejection, `max_residual_growth`, `warn`, the sign of
+  the residual, the cost of a solve, and the printed output.
+- Fix the documentation build, which needs NLsolve in its environment.
+
+### Tests
+
+- Test the Windows build on 64-bit Julia, because a test dependency no longer precompiles
+  on 32-bit.
+
+## [3.1.0] — 2026-08-28
+
+### Improvements
+
+- Support NLsolve 5 in addition to NLsolve 4.
+
+## [3.0.1] — 2026-08-17
+
+### Improvements
+
+- A PDE function that returns `NaN` at the initial guess or terminal condition is reported
+  with the name of the equation and the values of the state.
+- Initial guesses that contain `NaN` or `Inf` are rejected with the name of the unknown.
+- `NaN` residuals during a solve now shrink the time step instead of raising an NLsolve
+  exception.
+- The error for a vector `Δ` of the wrong length points to the `NamedTuple` form.
+
 ## [3.0.0] — 2026-07-19
 
 ### Breaking Changes

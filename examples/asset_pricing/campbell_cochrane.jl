@@ -6,11 +6,11 @@
 # ``p(s)`` solves a linear second-order ODE (a special case of the HJB machinery):
 #
 # ```math
-# 0 = 1 + \bigl(\mu + \mu_p(s) + \sigma_p(s)\,\sigma - r(s) - \kappa(s)\,(\sigma+\sigma_p(s))\bigr)\, p(s),
+# 0 = 1 + \bigl(\mu + \tfrac12\sigma^2 + \mu_p(s) + \sigma_p(s)\,\sigma - r(s) - \kappa(s)\,(\sigma+\sigma_p(s))\bigr)\, p(s),
 # ```
 #
-# where the drift ``\mu_p``, volatility ``\sigma_p``, price of risk ``\kappa``, and riskless
-# rate ``r`` are all functions of ``s`` through the habit.
+# where ``\mu`` is mean log consumption growth, and the drift ``\mu_p``, volatility ``\sigma_p``,
+# price of risk ``\kappa``, and riskless rate ``r`` are all functions of ``s`` through the habit.
 
 # ## Defining the model
 #
@@ -19,7 +19,7 @@
 using EconPDEs, Plots
 
 Base.@kwdef struct CampbellCochraneModel
-    μ::Float64 = 0.0189    # mean consumption growth
+    μ::Float64 = 0.0189    # mean log consumption growth
     σ::Float64 = 0.015     # volatility of consumption growth
     γ::Float64 = 2.0       # utility curvature (relative risk aversion)
     ρ::Float64 = 0.116     # discount rate
@@ -34,11 +34,11 @@ m = CampbellCochraneModel()
 # ## Defining the grid
 #
 # We define the grid, a `NamedTuple` whose key is the state variable (`s`, the log surplus
-# consumption ratio). The grid concentrates points near the reflecting upper bound ``s_{\max}``,
+# consumption ratio). The grid concentrates points near the upper bound ``s_{\max}``,
 # where the surplus ratio is highest, and stretches far into the left tail.
 
 function initialize_stategrid(m::CampbellCochraneModel; sn = 1000)
-    (; μ, σ, γ, ρ, κs, b) = m
+    (; σ, γ, κs, b) = m
     Sbar = σ * sqrt(γ / (κs - b / γ))
     sbar = log(Sbar)
     smax = sbar + 0.5 * (1 - Sbar^2)
@@ -79,7 +79,7 @@ function (m::CampbellCochraneModel)(state::NamedTuple, u::NamedTuple)
     μp = ps / p * μs + 0.5 * pss / p * σs^2
     κ = γ * (σ + σs)
     r = ρ + γ * μ - (γ * κs - b) / 2 + b * (sbar - s)
-    pt = -p * (1 / p + μ + μp + σp * σ - r - κ * (σ + σp))
+    pt = -p * (1 / p + μ + 0.5 * σ^2 + μp + σp * σ - r - κ * (σ + σp))
     return (; pt)
 end
 

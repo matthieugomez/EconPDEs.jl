@@ -157,10 +157,6 @@ function (m::BrunnermeierSannikov)(state::NamedTuple, u::NamedTuple, Δx, xmin)
     qx = - (a + 1 / κ) / ((x / pE + (1 - x) / pH) + 1 / κ)^2 * (1 / pE - 1 / pH - x / pE^2 * pEx - (1-x) / pH^2 * pHx)
   end
   qxx = (qx - qx_old) / Δx
-  m.q_old = q
-  m.qx_old = qx
-  m.Ψ_old = Ψ
-
 
   ## having solved for q, do the time step
   ## Floor q the same way before it enters ι, Φ, μq, and r; slack at the converged solution (q ≈ 1).
@@ -178,27 +174,32 @@ function (m::BrunnermeierSannikov)(state::NamedTuple, u::NamedTuple, Δx, xmin)
   κE = γ * (σE - (1 / γ - 1) / (ψ - 1) * σpE)
   κH = γ * (σH - (1 / γ - 1) / (ψ - 1) * σpH)
   μx = x * (1 - x) * (κE * σE - κH * σH + 1 / pH - 1 / pE - (σE - σH) * (σ + σq))
-  μx2 = x * ((a - ι) / q - 1 / pE) + σx * (κE - σ - σq) + x * (1 - χ) * (κE - κH) * (σ + σq)
   if (iter == 0) && (μx < 0)
     ## upwinding
     iter += 1
     pEx, pHx = pEx_down, pHx_down
     @goto start
   end
+  ## Store q, qx, and Ψ for the next grid point only now that the upwind direction is settled: the
+  ## backward pass must still see the values of the previous grid point.
+  m.q_old = q
+  m.qx_old = qx
+  m.Ψ_old = Ψ
   μpE = pEx / pE * μx + 0.5 * pExx / pE * σx^2
   μpH = pHx / pH * μx + 0.5 * pHxx / pH * σx^2
   μq = qx / q * μx + 0.5 * qxx / q * σx^2
 
   ## Clamp r to a wide band: a Newton trial iterate outside the economic domain can produce a wild
   ## interest rate that would overflow the exponential price updates below. Slack at the converged
-  ## solution, where r stays within a few percent of zero.
+  ## solution on this grid, where r stays within a few percent of zero except at the kink of q where
+  ## Ψ reaches one: r drops to about -0.16 there, and further on finer grids.
   r = clamp((a - ι) / q + Φ - δ + μq + σ * σq - (χ * κE + (1 - χ) * κH) * (σ + σq), -3.0, 3.0)
   ## Market Pricing
   pEt = -  pE * (1 / pE - ψ * ρE + (ψ - 1) * (r + κE * σE) + μpE - (ψ - 1) * γ / 2 * σE^2 + (2 - ψ - γ) / (2 * (ψ - 1)) * σpE^2 + (1 - γ) * σpE * σE)
   pHt = -  pH * (1 / pH - ψ * ρH + (ψ - 1) * (r + κH * σH) + μpH - (ψ - 1) * γ / 2 * σH^2 + (2 - ψ - γ) / (2 * (ψ - 1)) * σpH^2 + (1 - γ) * σpH * σH)
   d = Ψ * a + (1 - Ψ) * alow - ι
   μR = r + (χ * κE + (1 - χ) * κH) * (σ + σq)
-  (; pEt, pHt), (; x, r, μx, σx, Ψ, κ, κE, κH, σE, σH, σq, q, qx, qxx, μq, μx2, Φ, χ, d, μR)
+  (; pEt, pHt), (; x, r, μx, σx, Ψ, κE, κH, σE, σH, σq, q, qx, qxx, μq, Φ, χ, d, μR)
 end
 
 # ## Solving the model
@@ -211,8 +212,9 @@ result = pdesolve((state, u) -> m(state, u, Δx, xmin), stategrid, guess)
 # ## The solution
 #
 # We saved the capital price ``q``. It is depressed when experts are poorly capitalized (low
-# ``x``) — the crisis region — and tends to rise with the experts' wealth share as the retention
-# constraint slackens.
+# ``x``) — the crisis region — and rises with the experts' wealth share until they operate all of
+# the capital (``\Psi = 1``, around ``x = 0.18``). Beyond that point it declines slowly, because
+# experts consume a larger fraction of their wealth than households.
 
 xs = stategrid[:x]
 plot(xs, result.saved.q; xlabel = "experts' wealth share x", ylabel = "capital price q", legend = false)

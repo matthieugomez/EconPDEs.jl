@@ -2,9 +2,9 @@
 #
 # Leland's model of a levered firm is a classic optimal-stopping problem. The full paper values
 # risky debt and studies capital structure; this example isolates the equityholders' default
-# decision. Cash flow (EBIT) ``\delta`` follows a geometric Brownian motion
+# decision. After-tax cash flow ``\delta`` follows a geometric Brownian motion
 # ``d\delta = \mu\delta\,dt + \sigma\delta\,dW``. The firm has issued perpetual debt with coupon
-# ``C`` and faces a tax rate ``\tau``; equity holders receive the after-tax flow
+# ``C``, which is deductible at the tax rate ``\tau``; equity holders receive the flow
 # ``\delta-(1-\tau)C`` but may **default** (walk away) whenever they choose. Equity value
 # ``E(\delta)`` is thus the value of the option to keep the firm alive, and solves the HJB
 # variational inequality
@@ -25,7 +25,7 @@ using EconPDEs, Plots, Printf
 
 Base.@kwdef struct LelandModel
     r::Float64 = 0.02    # risk-free rate
-    μ::Float64 = 0.0     # drift of cash flow (EBIT growth)
+    μ::Float64 = 0.0     # growth rate of cash flow
     σ::Float64 = 0.1     # volatility of cash flow
     C::Float64 = 0.05    # coupon rate
     τ::Float64 = 0.2     # tax rate

@@ -1,15 +1,15 @@
 # # Gârleanu–Panageas (2015): heterogeneous agents
 #
-# This is the package's most demanding kind of problem: a general-equilibrium model with
-# **endogenous volatility** and **several coupled value functions**. Two types of agents differ
-# in risk aversion and elasticity of intertemporal substitution — type A is "bold" (low
-# ``\gamma_A``), type B "conservative" (high ``\gamma_B``). The single state ``x`` is the
-# consumption share of type A. Four claims are priced jointly: the wealth–consumption ratios
-# ``p_A, p_B`` of the two agents and two human-capital claims ``\phi_1, \phi_2``.
+# Gârleanu and Panageas (2015) study an economy with two types of agents, who differ in risk
+# aversion and in elasticity of intertemporal substitution. Type A is less risk averse (low
+# ``\gamma_A``), and type B is more risk averse (high ``\gamma_B``). The single state ``x``
+# is the consumption share of type A. The four unknown functions are the wealth–consumption
+# ratios ``p_A, p_B`` of the two agents and the values of two human-capital claims
+# ``\phi_1, \phi_2``.
 #
-# What makes it hard is that the volatility of the state, ``\sigma_x``, is **endogenous** — it
-# depends on the very derivatives ``p_A', p_B'`` we are solving for — so the upwind direction
-# must be recomputed from the resulting drift ``\mu_x`` each iteration.
+# The volatility of the state ``\sigma_x`` is **endogenous**: it depends on the derivatives
+# ``p_A', p_B'`` of the unknown functions. The drift ``\mu_x`` therefore also depends on
+# these derivatives, so the upwind direction must be found together with the equilibrium.
 
 # ## Defining the model
 #
@@ -18,6 +18,9 @@
 using EconPDEs, Plots
 
 Base.@kwdef struct GarleanuPanageasModel
+    ## Calibration of Gârleanu and Panageas (2015). The risk aversions, the elasticities, and νA are
+    ## chosen to match asset prices; μ and σ match consumption growth; B1, δ1, B2, and δ2 are
+    ## estimated on the life-cycle profile of earnings
     γA::Float64 = 1.5      # relative risk aversion, type A (bold)
     ψA::Float64 = 0.7      # elasticity of intertemporal substitution, type A
     γB::Float64 = 10.0     # relative risk aversion, type B (conservative)
@@ -45,29 +48,28 @@ m = GarleanuPanageasModel()
 
 # ## Defining the grid
 #
-# We define the grid, a `NamedTuple` keyed by the state variable ``x``, the consumption share of
-# type A, on ``[0, 1]``.
+# We define the grid, a `NamedTuple` keyed by the consumption share of type A, ``x``, on
+# ``[0, 1]``.
 
 stategrid = (; x = range(0.0, 1.0, length = 100))
 
 # ## Defining an initial guess
 #
-# We define the initial guess, a `NamedTuple` whose keys are the four coupled unknown functions
-# (`pA, pB, ϕ1, ϕ2`), all initialized flat at one. These names — and their finite differences, such
-# as `pAx_up` — are what reappear inside the equation below.
+# We define the initial guess, a `NamedTuple` keyed by the four unknowns ``p_A``, ``p_B``,
+# ``\phi_1``, and ``\phi_2``, all equal to one. The PDE function below refers to the
+# unknowns and their finite differences by these names (for instance, `pAx_up`).
 
 guess = (; pA = ones(length(stategrid[:x])), pB = ones(length(stategrid[:x])), ϕ1 = ones(length(stategrid[:x])), ϕ2 = ones(length(stategrid[:x])))
 
 # ## Defining the PDE
 #
-# We now write the function encoding the equilibrium conditions. Following the package convention,
-# it takes the current `state` (a grid point) and `u` — the local bundle holding each unknown and
-# its finite-difference derivatives there — and returns the time derivative of each unknown
-# (`pAt, pBt, ϕ1t, ϕ2t`).
+# We now write the equilibrium conditions as a function. It takes the current grid point
+# `state` and the bundle `u` (each unknown and its finite-difference derivatives at that
+# point), and it returns the time derivative of each unknown.
 #
-# Because ``\sigma_x`` is endogenous, the loop recomputes the upwind direction from the drift
-# ``\mu_x``: it starts with forward differences (`*_up`) and switches to backward (`*_down`) when
-# the drift turns negative.
+# The function first computes the equilibrium with forward differences (`_up`). If the
+# resulting drift ``\mu_x`` is negative, it recomputes it with backward differences
+# (`_down`).
 
 function (m::GarleanuPanageasModel)(state::NamedTuple, u::NamedTuple)
     (; γA, ψA, γB, ψB, ρ, δ, νA, μ, σ, B1, δ1, B2, δ2, ω) = m
@@ -120,10 +122,9 @@ result = pdesolve(m, stategrid, guess)
 
 # ## The solution
 #
-# We saved the equilibrium interest rate ``r`` and the price of risk ``\kappa`` on the grid. The
-# price of risk is high when the conservative agents (type B, high ``\gamma``) hold most of the
-# economy's wealth (low ``x``) and falls as the bold agents (type A) come to dominate — risk is
-# borne more willingly when the less risk-averse agents are wealthier.
+# We saved the interest rate ``r`` and the price of risk ``\kappa`` on the grid. The price
+# of risk is high when the more risk-averse agents (type B) hold most of the wealth (low
+# ``x``), and falls as the less risk-averse agents (type A) become wealthier.
 
 xs = stategrid[:x]
 p1 = plot(xs, result.saved.κ; xlabel = "consumption share of bold agents x", ylabel = "price of risk κ", legend = false)

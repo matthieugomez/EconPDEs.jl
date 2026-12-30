@@ -4,6 +4,42 @@ All notable changes to EconPDEs.jl are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/), and the project follows
 [semantic versioning](https://semver.org/).
 
+## [3.2.0] — 2026-12-30
+
+### Improvements
+
+- Compute the Jacobian with central rather than one-sided finite differences. The error of
+  one-sided differences grew as the grid got finer, until Newton diverged. The Bolton, Chen,
+  and Wang example, which failed with 300 grid points or more, now converges with several
+  thousand, and the neoclassical growth model with 1,000 points converges in 4 time steps
+  instead of 11. Solutions are unchanged. Each Jacobian takes about twice as many
+  evaluations of the PDE function.
+- `is_algebraic` no longer needs to list every unknown: `is_algebraic = (; p = true)` marks
+  only `p` as algebraic.
+
+### Documentation
+
+- Brunnermeier–Sannikov: solve for the price of capital jointly with the two
+  wealth–consumption ratios, instead of finding it with a sweep and a root-find inside the
+  PDE function. The code is half as long and converges on finer grids. The price of capital
+  is closer to its fine-grid limit at 200 points, but the wealth–consumption ratios are
+  further from theirs (about 1% where experts have little wealth).
+- Haddad: use the calibration of the 2014 draft, with a productivity of active capital that
+  reproduces its Figure 5. The risky share of passive investors now varies between 0.8 and 1;
+  it used to be zero over most of the grid.
+- Wachter: use the paper's distribution of disaster sizes (Barro and Ursua, 2008). The
+  wealth–consumption ratio at the long-run mean rises from 57 to 83.
+- Give the source of the calibration in the asset-pricing and corporate-finance examples.
+- Simplify and shorten the manual, the README, and the text of the examples. Correct the claim
+  that the balance sheets of experts respond more to uncertainty when they are weak (Di Tella).
+- Explain in the manual how to give values a large time step and prices a small one, which the
+  Brunnermeier–Sannikov example now does. Write market-clearing equations with the same sign as
+  value functions (`rt = r - r_implied`), so that all time steps are positive.
+
+### Tests
+
+- Test convergence on fine grids.
+
 ## [3.1.1] — 2026-12-30
 
 ### Changes to Results

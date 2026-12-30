@@ -1,17 +1,17 @@
 # # Bansal–Yaron (2004): long-run risk (two states)
 #
-# The long-run-risk model has **two** state variables, so it exercises the package's 2D
-# machinery — a matrix of unknowns and a sparse Jacobian on a genuine grid. Consumption growth
-# has a small, persistent expected-growth component ``\mu`` and a stochastic variance ``v``:
+# The long-run-risk model of Bansal and Yaron (2004) has **two** state variables. Expected
+# consumption growth ``\mu`` is persistent, and the variance of consumption growth ``v`` is
+# stochastic:
 #
 # ```math
 # d\mu = \kappa_\mu(\bar\mu - \mu)\,dt + \nu_\mu\sqrt{v}\,dW_\mu, \qquad
 # dv = \kappa_v(\bar v - v)\,dt + \nu_v\sqrt{v}\,dW_v.
 # ```
 #
-# With Epstein–Zin preferences the unknown is the wealth–consumption ratio ``p(\mu, v)``, which
-# solves a nonlinear elliptic PDE. The gradient-nonlinear risk terms ``\sigma_\mu^2 p_\mu^2/p``
-# and ``\sigma_v^2 p_v^2/p`` come from the market prices of long-run-risk and variance risk.
+# The unknown is the wealth–consumption ratio ``p(\mu, v)`` under Epstein–Zin preferences.
+# It solves a nonlinear PDE, in which the terms ``\sigma_\mu^2 p_\mu^2/p`` and
+# ``\sigma_v^2 p_v^2/p`` reflect the prices of long-run risk and of variance risk.
 
 # ## Defining the model
 #
@@ -20,6 +20,8 @@
 using EconPDEs, Distributions, Plots
 
 Base.@kwdef struct BansalYaronModel
+    ## Monthly calibration of Bansal and Yaron (2004), converted to annual rates: for instance,
+    ## κμ = 12 * (1 - 0.979), νμ = 12 * 0.044, vbar = 12 * 0.0078^2, and ρ = 12 * (1 - 0.998)
     μbar::Float64 = 0.018    # long-run mean of expected consumption growth
     vbar::Float64 = 0.00073  # long-run mean of consumption variance
     κμ::Float64 = 0.252      # mean-reversion speed of expected growth
@@ -37,9 +39,9 @@ m = BansalYaronModel()
 
 # ## Defining the grid
 #
-# We define the grid, a `NamedTuple` with two keys (`μ` and `v`), one per state variable. The
-# grid spans the ergodic ranges of ``\mu`` (Normal) and ``v`` (Gamma). The ``\sqrt v`` diffusion
-# vanishes at ``v = 0``, a degenerate boundary where no condition is imposed.
+# We define the grid, a `NamedTuple` keyed by the two state variables ``\mu`` and ``v``. It
+# spans most of their stationary distributions (Normal for ``\mu``, Gamma for ``v``). No
+# boundary condition is needed at ``v = 0``, where the volatility ``\sqrt v`` vanishes.
 
 μn, vn = 30, 30
 μdistribution = Normal(m.μbar, sqrt(m.νμ^2 * m.vbar / (2 * m.κμ)))
@@ -50,17 +52,17 @@ stategrid = (; μ = μs, v = vs)
 
 # ## Defining an initial guess
 #
-# We define the initial guess, a `NamedTuple` whose key is the unknown function (`p`, the
-# wealth–consumption ratio), a matrix over the ``(\mu, v)`` grid. These names (and the finite
-# differences of ``p``, such as `pμ_up` and `pμμ`) are what reappear in the equation below.
+# We define the initial guess, a `NamedTuple` keyed by the wealth–consumption ratio ``p``, a
+# matrix over the ``(\mu, v)`` grid. The PDE function below refers to ``p`` and its finite
+# differences by these names (for instance, `pμ_up`).
 
 guess = (; p = ones(μn, vn))
 
 # ## Defining the PDE
 #
-# We now write the function encoding the HJB equation. Following the package convention, it
-# takes the current `state` (a grid point) and `u` (each unknown together with its
-# finite-difference derivatives there) and returns the time derivative of each unknown.
+# We now write the equation as a function. It takes the current grid point `state` and the
+# bundle `u` (each unknown and its finite-difference derivatives at that point), and it
+# returns the time derivative of each unknown.
 
 function (m::BansalYaronModel)(state::NamedTuple, u::NamedTuple)
     (; μbar, vbar, κμ, νμ, κv, νv, ρ, γ, ψ) = m
@@ -102,10 +104,9 @@ result = pdesolve(m, stategrid, guess)
 
 # ## The solution
 #
-# The wealth–consumption ratio increases in expected growth ``\mu`` and falls with variance
-# ``v``: investors pay more for the claim when future growth is high, and less when the economy
-# is riskier. Because ``p`` is defined over the ``(\mu, v)`` plane, we show the full state-space
-# pattern as a three-dimensional graph.
+# The wealth–consumption ratio increases with expected growth ``\mu`` and falls with
+# variance ``v``: investors pay more for the claim when future growth is high, and less when
+# consumption is riskier. The plot shows ``p`` over the ``(\mu, v)`` plane.
 
 p = result.solution.p
 surface(vs, μs, p; xlabel = "variance v", ylabel = "growth μ", zlabel = "p", colorbar = false, size = (720, 460), left_margin = 8Plots.mm, bottom_margin = 8Plots.mm, right_margin = 6Plots.mm)

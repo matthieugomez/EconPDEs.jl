@@ -2,75 +2,56 @@
 
 ## How `pdesolve` finds the solution
 
-`pdesolve` first turns the local PDE into a finite system. Start from a
-time-dependent equation such as
-
-```math
-\partial_t V(x, t) = f(x, V, V_x, V_{xx}).
-```
-
-After choosing a state grid, the values of `V` on the grid are stacked into a vector `y`.
-Finite differences approximate `V_x` and `V_{xx}`. Evaluating this equation at every
-grid point gives a vector field
+`pdesolve` first turns the PDE into a finite system. It stacks the values of the unknown
+functions on the grid into a vector `y`, and replaces derivatives by finite differences.
+Evaluating the time-dependent equation at every grid point then gives a system of ordinary
+differential equations
 
 ```math
 \dot y = F(y).
 ```
 
 Time here is time-to-go, so ``F`` is `RHS - ρv`. The PDE function returns the derivative with
-respect to calendar time instead, which has the opposite sign: `vt = -(RHS - ρv)`.
+respect to calendar time, which has the opposite sign: `vt = -(RHS - ρv)`.
 
-For a stationary problem, the goal is simply
-
-```math
-F(y) = 0.
-```
-
-`pdesolve` finds this zero in three steps:
-
-1. Build the finite system with upwind finite differences.
-2. Solve backward implicit false-transient steps. In a linear valuation problem this is a
-   linear M-matrix solve; when policies or equilibrium objects depend on the new value, the
-   package solves the nonlinear equation with a nonlinear solver, Newton by default.
-3. Adapt `Δ`: grow it when the stationary residual falls, and shrink it when a step fails or
-   the residual rises.
-
-The basic equation in step 2 is a backward implicit time step:
+A stationary solution satisfies ``F(y) = 0``. `pdesolve` finds it by taking implicit time steps
+from the initial guess,
 
 ```math
 \frac{y_{n+1} - y_n}{\Delta} = F(y_{n+1}).
 ```
 
-When this equation is nonlinear, `pdesolve` can use different nonlinear solvers. The
-default is Newton's method. With algebraic equations (`is_algebraic = true`), the
-corresponding rows skip the time-step term and are solved as static equations.
+Each step is a nonlinear equation in ``y_{n+1}``, solved by Newton's method by default (the
+*inner* solve). Equations marked as algebraic, e.g. `is_algebraic = (; p = true)`, have no time-step
+term. In a stationary problem, this is equivalent to setting `Δ = Inf` for that unknown.
 
-The size of `Δ` controls how aggressive the step is. Small `Δ` makes the equation close to
-``y_{n+1} = y_n``, so the step is cautious but progress is slow. Large `Δ` makes the
-time-step term negligible; in nonlinear problems, the step approaches the stationary
-residual ``F(y) = 0``. The outer continuation loop in step 3 starts cautiously and adapts:
+The step size `Δ` sets how cautious the iteration is. When `Δ` is small, ``y_{n+1}`` stays close
+to ``y_n``: the step is safe, but progress is slow. When `Δ` is large, the time-step term becomes
+negligible, and the step solves the stationary equation ``F(y) = 0`` directly. `pdesolve`
+therefore adapts `Δ` as it goes:
 
-1. Starting from the guess, solve one implicit step of size `Δ`.
-2. If the inner solve converges, accept the step; grow `Δ` when the residual falls, and shrink it when the residual rises.
+1. Solve one implicit step of size `Δ`.
+2. If the inner solve converges, accept the step. Increase `Δ` if the residual falls, and
+   decrease it if the residual rises.
 3. If the inner solve fails, or if the residual grows by more than a factor
-   `max_residual_growth`, reject the step, shrink `Δ` by 10, and retry. The next step
-   is capped at half the failed `Δ`, so a `Δ` that just failed is not immediately retried;
-   the cap relaxes with each subsequent accepted step.
+   `max_residual_growth`, reject the step and retry with `Δ/10`. The step after that is capped at
+   half of the failed `Δ`, and the cap relaxes with each accepted step.
 4. Stop when the residual norm falls below `abstol`.
 
+This scheme comes from computational fluid dynamics, where it is called *pseudo-transient
+continuation*; [Kelley and Keyes (1998)](https://doi.org/10.1137/S0036142996304796) give formal
+conditions for convergence.
+
 The residual norm in step 4 is the largest residual (in absolute value) across grid points and
-unknowns, so that no equation is left unsolved; this is also the norm that is printed and
-returned. Steps 2 and 3 use the root mean square of the residual instead, because the largest
-residual can rise at a single grid point while the solution improves everywhere else. With
-`lower_bound` or `upper_bound`, an equation whose bound binds counts as solved.
+unknowns, so that no equation is left unsolved. This norm is also the one printed and returned.
+Steps 2 and 3 use the root mean square of the residual instead, because the largest residual can
+rise at a single grid point while the solution improves everywhere else. With `lower_bound` or
+`upper_bound`, an equation whose bound binds counts as solved.
 
-This adaptive scheme is *pseudo-transient continuation*, imported from computational fluid
-dynamics; formal convergence conditions are given in
-[Kelley and Keyes (1998)](https://doi.org/10.1137/S0036142996304796).
+## Reading the output
 
-With `verbose = true` (the default), `pdesolve` prints what it is solving, one line per
-outer iteration, and a convergence summary (this is the habit-formation model of the
-example gallery):
+With `verbose = true` (the default), `pdesolve` prints the problem, one line per time step, and a
+summary. For instance, for the [habit-formation model](examples/asset_pricing/campbell_cochrane.md):
 
 ```
 Solving for 1 unknown (p) on grid s = 998
@@ -83,27 +64,23 @@ Iter TimeStep Residual
 Converged after 4 time steps (91ms)
 ```
 
-`TimeStep` is the current `Δ` and `Residual` the norm of the stationary residual at the
-accepted step. A step is kept even when its residual rises (by no more than a factor
-`max_residual_growth`); the next `Δ` then shrinks (it grows when the residual falls). A `✗`
-in place of the residual means that the step was **rejected**: no step is taken, so there is
-no residual to show, and the step is retried with `Δ/10`. Usually, the inner nonlinear solve
-failed at that `Δ`; the other causes — the model returned `NaN` or left its domain (e.g. the
-log of a negative number), a singular Jacobian, a residual that grew too much — are flagged
-in parentheses. For example, in two different solves:
+`TimeStep` is the current `Δ`, and `Residual` is the norm of the stationary residual after the
+step. When a solve goes well, `Δ` grows geometrically and the residual collapses in the last few
+steps.
+
+A `✗` in place of the residual means that the step was **rejected** and is retried with `Δ/10`.
+The usual reason is that the inner solve did not converge. Other reasons are given in
+parentheses: the model returned `NaN` or left its domain (e.g., the log of a negative number), the
+Jacobian is singular, or the residual grew too much. For example, in two different solves:
 
 ```
-   3 1.03e+04        ✗
+   9 2.00e+00        ✗
    6 4.21e+00        ✗ (residual grew 14.5× > max_residual_growth)
 ```
 
-Healthy solves show `Δ` growing geometrically and the residual collapsing in the last
-few time steps.
-
-With `verbose = false` a successful solve prints nothing, and convergence failures are
-still reported with `@warn` (with a hint at the likely cause) — so `pdesolve` can run
-inside a loop, e.g. an estimation, without flooding the log while failures still surface.
-Either way, the returned result records whether the solve converged:
+With `verbose = false`, a successful solve prints nothing, but a failure still gives a warning with
+its likely cause. You can therefore call `pdesolve` inside a loop (e.g., an estimation) without
+missing failures. The result also records whether the solve converged:
 
 ```
 julia> result
@@ -115,127 +92,93 @@ EconPDEResult
 
 ## Why the method works
 
-**Upwinding makes the discretized problem an economy.** With first derivatives taken from
-the side the drift points to, the discretized equation at a grid point reads
+This section explains what an implicit step does in a linear problem, in an HJB equation, and in an
+equilibrium system.
+
+### Upwinding gives a Markov chain
+
+With upwinding, the discretized equation at a grid point is
 
 ```math
 \rho v_i = u_i + \lambda_i^+ (v_{i+1} - v_i) + \lambda_i^- (v_{i-1} - v_i),
-\qquad \lambda_i^\pm = \frac{\mu_i^\pm}{\Delta x} + \frac{\sigma_i^2}{2\Delta x^2} \ge 0,
+\qquad \lambda_i^\pm = \frac{\mu_i^\pm}{\Delta x} + \frac{\sigma_i^2}{2\Delta x^2} \ge 0.
 ```
 
-which is the valuation equation of a continuous-time Markov chain on the grid: the drift
-becomes a directed jump intensity, the variance a symmetric one. A wrong-direction stencil
-makes some ``\lambda`` negative — the discrete model assigns negative probabilities and the
-false transient explodes; that is what
-[the monotonicity diagnostic](#The-monotonicity-diagnostic) detects. In the numerical-PDE
-literature this nonnegativity is called *monotonicity*, and monotone consistent stable
-schemes converge to the (viscosity) solution of the PDE as the grid is refined
-([Barles and Souganidis, 1991](https://doi.org/10.3233/ASY-1991-4305)); the chain
-construction itself is
-[Kushner and Dupuis's](https://doi.org/10.1007/978-1-4613-0007-6) Markov chain
-approximation method.
+This is the valuation equation of a continuous-time Markov chain on the grid. The drift becomes a
+jump intensity in one direction, and the variance a jump intensity in both directions. With a
+derivative taken from the wrong side, some ``\lambda`` can be negative, as if a probability were
+negative, and the iteration can explode. [The monotonicity diagnostic](#The-monotonicity-diagnostic)
+detects this problem.
 
-**Case 1: Linear valuation problem.** Take the law of motion, payoff, and discount rate as
-given while solving for the value function. Equivalently, write
-``F(y) = u + Ay - \rho y`` with ``A`` the transition-intensity matrix of the discretized
-state process. The implicit step is then a linear system, not a nonlinear problem. It has
-an exact probabilistic meaning:
+In numerical analysis, this nonnegativity is called *monotonicity*. A scheme that is monotone,
+consistent, and stable converges to the (viscosity) solution of the PDE as the grid is refined
+([Barles and Souganidis, 1991](https://doi.org/10.3233/ASY-1991-4305)). The construction of the
+chain is the Markov chain approximation method of
+[Kushner and Dupuis (2001)](https://doi.org/10.1007/978-1-4613-0007-6).
+
+### Linear problems
+
+Suppose first that the law of motion, the payoff, and the discount rate are given. Then
+``F(y) = u + Ay - \rho y``, where ``A`` is the matrix of transition intensities, and an implicit
+step is a linear system. Its solution has an exact probabilistic meaning:
 
 ```math
 y_{n+1}(x) = \mathbb{E}\left[\int_0^T e^{-\rho t}\, u(X_t)\, dt \;+\; e^{-\rho T} y_n(X_T)
 \;\middle|\; X_0 = x\right], \qquad T \sim \text{Exponential}(1/\Delta).
 ```
 
-One step values the model *exactly* out to a random horizon with mean `Δ`, then hands over
-to the previous iterate as continuation value. The error therefore contracts by the average
-discount factor ``\mathbb{E}[e^{-\rho T}] = 1/(1+\rho\Delta)`` per step — Blackwell's
-value-function-iteration argument, with ``1/(1+\rho\Delta)`` as the discount factor. The
-step is stable for *any* `Δ` because its matrix is an M-matrix. An explicit step
-``y_n + \Delta F(y_n)`` is instead one round of value function iteration with period `Δ`,
-and the period is capped by the grid (``\Delta \lesssim \Delta x^2/\sigma^2``, the CFL
-condition) — on fine grids, that iteration crawls.
+One step values the payoffs exactly up to a random date with mean `Δ`, and uses the previous iterate
+as the continuation value. Each step therefore reduces the error by the average discount factor
+``\mathbb{E}[e^{-\rho T}] = 1/(1+\rho\Delta)``, as in value function iteration. The step is stable
+for *any* `Δ`, because its matrix is an M-matrix (nonpositive off-diagonal entries and a dominant
+diagonal).
 
-**Solving nonlinear steps.** When ``F`` depends on the new candidate value through policies,
-prices, or equilibrium objects, the backward implicit step is a nonlinear equation.
-`pdesolve` can use different nonlinear solvers; the default is Newton's method, with a
-trust-region variant available for harder systems. Let the residual of one implicit step be
+An explicit step, ``y_n + \Delta F(y_n)``, is instead one round of value function iteration with a
+period of length `Δ`. The grid limits this period (``\Delta \lesssim \Delta x^2/\sigma^2``, the CFL
+condition), so convergence is very slow on fine grids.
 
-```math
-R_\Delta(W;V_n) = \frac{W-V_n}{\Delta} - F(W).
-```
+### HJB equations
 
-Given an inner iterate ``W_k``, Newton computes the residual and Jacobian, solves
-
-```math
-D R_\Delta(W_k)\, \delta_k = -R_\Delta(W_k),
-```
-
-and updates ``W_{k+1}=W_k+\delta_k``. The inner loop stops
-when the residual of the implicit step is small. The outer loop then decides whether to
-accept the step and how to change `Δ`.
-
-**Case 2: Pure HJBs.** A pure HJB adds an optimizer to the linear valuation problem. Once a
-policy ``c`` is fixed, the equation is again a linear valuation equation; the nonlinearity
-comes from the fact that the optimal policy itself depends on the candidate value. Let
-``A(c)`` denote the finite-difference operator obtained after fixing policy ``c``. Given the
-previous outer iterate ``V_n``, the fully implicit step asks for a new value ``W`` satisfying
+An HJB equation adds a policy ``c`` to the linear problem. Let ``A(c)`` denote the matrix of
+transition intensities for a given policy. Starting from the value ``V_n``, the implicit step solves
+for the new value ``W``:
 
 ```math
 \frac{W - V_n}{\Delta} =
 \max_c \left\{u(c) + A(c)W - \rho W\right\}.
 ```
 
-This is a nonlinear problem in ``W`` because a new candidate value changes marginal values
-and therefore the optimal policy ``c``.
-
-For this pure HJB, Newton has a familiar interpretation. At Newton iterate ``W_k``,
-compute the policy ``c_k`` that is optimal for ``W_k``. By the envelope theorem, the terms
-involving the derivative of ``c_k`` with respect to ``W_k`` drop from the Jacobian. The
-Newton step therefore holds the policy fixed and solves the linear policy-evaluation
-problem
+This equation is nonlinear because the optimal policy depends on ``W``. Newton's method solves it by
+policy iteration. At iterate ``W_k``, let ``c_k`` be the policy that is optimal for ``W_k``. By the
+envelope theorem, the derivative of ``c_k`` with respect to ``W_k`` drops from the Jacobian. The
+Newton step therefore holds the policy fixed and solves the linear system
 
 ```math
 \frac{W_{k+1} - V_n}{\Delta} =
 u(c_k) + A(c_k) W_{k+1} - \rho W_{k+1}.
 ```
 
-The policy is then recomputed at ``W_{k+1}``, and the process repeats until the nonlinear
-implicit equation is solved. This is the policy-iteration logic inside the implicit step.
+The policy is then recomputed at ``W_{k+1}``, and so on until convergence.
 
-The comparison to [Achdou et al. (2022)](https://doi.org/10.1093/restud/rdab002) is now
-direct. Their update is semi-implicit for the nonlinear HJB: it computes the policy from
-the old value ``V_n``, freezes it, and solves one linear system. Equivalently, it is the
-first frozen-policy Newton step on the fully implicit nonlinear equation, started from
-``W_0 = V_n``. `pdesolve` iterates the inner Newton solve to convergence, so the final
-policy is optimal for the new value function, not just for the old guess.
+The semi-implicit method of [Achdou et al. (2022)](https://doi.org/10.1093/restud/rdab002) takes only
+the first of these Newton steps: it computes the policy from the old value ``V_n`` and solves one
+linear system. `pdesolve` iterates until the policy is optimal for the new value, which can make it
+more forgiving with poor guesses or a large `Δ`. The gain in robustness is larger for the
+equilibrium systems below.
 
-In discrete-time dynamic-programming terms, Achdou's semi-implicit step is one
-modified-policy-iteration step: choose the policy from ``V_n``, then partially or fully
-evaluate it. Small `Δ` looks like value function iteration; intermediate `Δ` is modified
-policy iteration; and ``\Delta=\infty`` is Howard policy iteration.
+### Equilibrium systems
 
-This interpretation is useful for judging the comparison. Achdou's method is a strong
-semi-implicit policy-iteration baseline for clean pure HJBs. `pdesolve` can be more
-forgiving with poor guesses or aggressive `Δ` because it reoptimizes inside the implicit
-step and accepts a large step only after the policy is consistent with the new value.
-Still, the larger robustness gain appears in Case 3, where freezing equilibrium objects is
-no longer policy iteration.
+In asset-pricing and general-equilibrium models, the equations also involve prices, risk premia,
+volatilities, and market clearing. The envelope theorem does not apply to these objects, because they
+do not maximize the value function. Holding them fixed within a step would therefore give a
+fixed-point iteration rather than Newton's method. `pdesolve` instead differentiates the whole system
+and solves all the equations jointly.
 
-**Case 3: Equilibrium systems.** In asset-pricing and general-equilibrium models, the
-residual includes prices, risk premia, volatilities, market-clearing equations, and
-sometimes algebraic constraints. These objects are not maximized-away controls, so the
-envelope theorem does not remove their derivatives from the Jacobian. Freezing them gives a
-semi-implicit fixed-point iteration, not Newton's method. `pdesolve` instead treats the
-whole discretized equilibrium as a sparse nonlinear system and solves that system with
-Newton by default, with a trust-region variant available for harder cases.
-
-For equilibrium asset-pricing models, this gives a useful modeling choice. If the
-equilibrium interest rate, prices of risk, or other aggregate prices have simple closed
-forms, it is often best to substitute those formulas into the HJB and solve the smaller
-reduced system. But when those prices feed back into drifts, volatilities, upwind
-directions, or cross-derivative terms, substitution can make the PDE operator much more
-nonlinear. In that case, keep the prices as unknown functions and add their market-clearing
-conditions as algebraic equations:
+These models can be written in two ways. When the interest rate and the prices of risk have simple
+closed forms, it is often best to substitute them into the HJB equation and solve the smaller system.
+But when prices feed back into drifts, volatilities, or upwind directions, this substitution can make
+the PDE much more nonlinear. In that case, keep the prices as unknown functions and add the
+market-clearing conditions as equations:
 
 ```math
 0 = H(V, r, \kappa), \qquad
@@ -243,24 +186,27 @@ conditions as algebraic equations:
 0 = \kappa - K(V, \partial V).
 ```
 
-The system is larger, but optimization equations and market-clearing equations remain
-separate. The two blocks are solved jointly. Market clearing can hold exactly at every step
-(`is_algebraic`) or, when prices feed back strongly into values, prices can adjust gradually:
-`Δ` accepts one step per unknown, e.g. `Δ = (; v = 100.0, r = -1.0)`, and a negative step
-marches an equation forward, which is what `rt = r_implied - r` needs. The Gârleanu-Panageas
-long-run-risk example adjusts the interest rate and three prices of risk in this way; simpler
-one-state examples usually do not need it.
+Market clearing can then hold exactly at every step (`is_algebraic`), or prices can adjust
+gradually, which helps when they feed back strongly into values. For a gradual adjustment, write the
+price equation as `rt = r - r_implied`, and give one time step per unknown, large for the value
+functions and small for the prices, e.g. `Δ = (; v = 100.0, r = 1.0)`. Each step then solves for the
+values almost exactly at the current prices, while the prices move only part of the way toward their
+implied values.
 
-**The time step controls the regime.** The role of `Δ` is separate from the three cases
-above. For finite `Δ`, each Newton or policy-evaluation step is anchored to the previous
-outer iterate ``V_n``. As ``\Delta \to \infty`` the anchor disappears. In a linear valuation
-problem, this is just the stationary linear system. In a pure stationary HJB, the Newton
-loop becomes Howard policy iteration: improve the policy, evaluate it, repeat. In an
-equilibrium system, the same limit removes the transient anchor from the stationary residual.
-Growing `Δ` adaptively therefore moves the solver from stabilized iteration toward a fast,
-local stationary solve.
+Two examples use this method:
+[Gârleanu–Panageas with long-run risk](examples/asset_pricing/garleanu_panageas_long_run_risk.md),
+for the interest rate and three prices of risk, and
+[Brunnermeier–Sannikov](examples/asset_pricing/brunnermeier_sannikov.md), for the price of capital.
+Simpler one-state models usually do not need it.
 
-The same ideas travel under different names across fields:
+### The role of the time step
+
+As `Δ` grows, the solver moves from a stable but slow iteration to a fast local one. In an HJB
+equation, a small `Δ` resembles value function iteration, an intermediate `Δ` modified policy
+iteration, and `Δ = Inf` is Howard policy iteration. In an equilibrium system, `Δ = Inf` is Newton's
+method on the stationary equations.
+
+The same ideas have different names across fields:
 
 | ingredient here | numerical analysis / CFD | discrete-time dynamic programming |
 |---|---|---|
@@ -270,16 +216,19 @@ The same ideas travel under different names across fields:
 | `Δ = Inf` | stationary nonlinear solve (Newton by default) | Howard policy iteration for HJBs; stationary equilibrium equations |
 | adaptive `Δ` | pseudo-transient continuation | value iteration morphing into policy iteration or Newton |
 
-In the nonlinear cases, the extra Newton work is cheap enough to be useful because the
-Jacobian is sparse. `pdesolve` builds the sparsity pattern from the local stencil and
-computes the Jacobian by colored finite differences. Recomputing this Jacobian lets the
-solver take much larger accepted `Δ` steps, so the benefit is speed as well as robustness.
-At the lower-level [`finiteschemesolve`](api.md) interface, `jac`, `jac_prototype`, and
-`colorvec` describe the residual function's Jacobian data independently of the nonlinear
-solver backend. By default, `alg = :newton` uses NLsolve's Newton method;
-`alg = :trust_region` selects its trust-region method. NonlinearSolve.jl is an optional
-backend: load it and pass one of its algorithm objects to activate the package extension,
-for example:
+The method note in the repository,
+[`examples/details.pdf`](https://github.com/matthieugomez/EconPDEs.jl/blob/main/examples/details.pdf),
+gives more details and references.
+
+## The Jacobian and the nonlinear solver
+
+Newton's method is affordable here because the Jacobian is sparse. `pdesolve` builds its sparsity
+pattern from the finite-difference stencil and computes it by colored central differences. The exact
+Newton direction allows much larger steps, so it improves speed as well as robustness.
+
+The inner solves use NLsolve's Newton method by default (`alg = :newton`). The option
+`alg = :trust_region` selects its trust-region method, which can help with harder systems.
+NonlinearSolve.jl is an optional alternative: load it and pass one of its algorithms, for example:
 
 ```julia
 using NonlinearSolve
@@ -288,15 +237,14 @@ using EconPDEs
 result = pdesolve(pde, grid, guess; alg = NonlinearSolve.TrustRegion())
 ```
 
-A fuller writeup with references is the method note in the repository:
-[`examples/details.pdf`](https://github.com/matthieugomez/EconPDEs.jl/blob/main/examples/details.pdf).
+The lower-level function [`finiteschemesolve`](api.md) also lets you supply the Jacobian yourself,
+through `jac`, `jac_prototype`, and `colorvec`.
 
 ## Solver options
 
-For stationary problems, these are keyword arguments of `pdesolve` (forwarded to
-[`finiteschemesolve`](api.md)). When a time grid `τs` is supplied, the spacing of `τs`
-is the time step, so the stationary pseudo-transient controls `Δ`, `scale`, `minΔ`,
-`maxΔ`, and `max_residual_growth` are rejected.
+For stationary problems, `pdesolve` accepts these keyword arguments (most are passed on to
+[`finiteschemesolve`](api.md)). With a time grid `τs`, the spacing of `τs` is the time step,
+so `Δ`, `scale`, `minΔ`, `maxΔ`, and `max_residual_growth` are rejected.
 
 | Keyword | Default | Meaning |
 |---|---|---|
@@ -312,64 +260,62 @@ is the time step, so the stationary pseudo-transient controls `Δ`, `scale`, `mi
 | `verbose` | `true` | print the problem summary, the iteration table, and a convergence summary; failures warn even when `false` |
 | `warn` | `true` | warn when the solve does not converge; pass `false` if you check `result.converged` yourself |
 | `lower_bound`, `upper_bound` | `-Inf`, `Inf` | bounds for variational inequalities (see [Optimal stopping](boundary_conditions.md#Optimal-stopping-(free-boundaries))) |
-| `is_algebraic` | all `false` | mark equations with no time derivative (static/algebraic conditions) |
+| `is_algebraic` | all `false` | mark equations with no time derivative (static/algebraic conditions), e.g. `(; p = true)` |
 
 ## When a solve fails
 
-Roughly in order of likelihood:
+The usual problems are, roughly in order of likelihood:
 
-1. **It diverges immediately (residual grows from iteration 1).** Check the sign
-   convention: the PDE function must return `vt = -(RHS - ρv)`, not the raw residual. See
+1. **The solve diverges immediately (the residual grows from the first step).** Check the
+   sign convention: the PDE function must return `vt = -(RHS - ρv)`. `pdesolve` usually
+   detects this error and warns. See
    [Writing the PDE function](pde_function.md#The-return-value:-one-time-derivative-per-unknown).
-   `pdesolve` detects the typical signature automatically and warns (see
-   [the monotonicity diagnostic](#The-monotonicity-diagnostic) below).
 2. **`NaN` or `Inf` at the initial guess.** `pdesolve` throws
-   `ArgumentError: the PDE function returns NaN or Inf at the initial guess`, followed by the
-   equations and grid points concerned: the PDE function hit an invalid operation at the
-   *guess* (division by zero, zero marginal value raised to a negative power). A negative
-   marginal value raised to a fractional power throws a `DomainError` instead.
-   Guard the FOC against nonpositive derivatives — e.g. cap the implied policy, as the
-   examples do with `cmax` — and check the guess itself is in the function's domain.
-3. **The residual stalls and `Δ` keeps shrinking until `minΔ`.** The classic symptom of a
+   `ArgumentError: the PDE function returns NaN or Inf at the initial guess`, followed by
+   the equations and grid points concerned. The PDE function hit an invalid operation, such
+   as a division by zero or a marginal value of zero raised to a negative power. (A negative
+   marginal value raised to a fractional power throws a `DomainError` instead.) Protect the
+   first-order condition against nonpositive derivatives, as the examples do with `cmax`,
+   and check that the guess is in the domain of the function.
+3. **The residual stalls and `Δ` shrinks until `minΔ`.** This is the typical symptom of a
    non-monotone scheme: an upwind direction chosen with the wrong sign, or a missing
-   directional cross derivative. Run with `check_monotonicity = true` (below). If the
-   scheme is clean, improve the initial guess — a closed-form limit of the model (no risk,
-   log utility, unconstrained) is usually enough.
-4. **The inner nonlinear solve keeps failing (many `✗` lines).** Try a smaller
-   initial `Δ` (e.g. `1e-2` for stiff systems with several coupled unknowns), raise
-   `inner_maxiters`, or load NonlinearSolve and try
-   `alg = NonlinearSolve.TrustRegion()`.
-5. **It converges, but to something economically wrong.** Check `residual_norm` is actually
-   small; refine the grid (the solution should be stable under refinement); and inspect the
-   solved policies at the boundaries — a misplaced boundary condition shows up there first.
-6. **Slow.** With two or more states, the cost is dominated by the LU factorization of the
-   Jacobian, not by its computation. Keep the guess good (fewer outer
-   iterations), start from a coarse grid and interpolate the solution onto the fine one,
-   and pass `Δ = Inf` when the guess is already close (a stationary solve with no continuation).
+   directional cross derivative. Run with `check_monotonicity = true` (see below). If the
+   scheme is monotone, improve the initial guess; the closed form of a simpler model (no
+   risk, log utility, no constraint) is usually enough.
+4. **The inner solve keeps failing (many `✗` lines).** Try a smaller initial `Δ` (e.g.,
+   `1e-2` for systems with several coupled unknowns), a larger `inner_maxiters`, or
+   `alg = NonlinearSolve.TrustRegion()` after loading NonlinearSolve.
+5. **The solve converges to something economically wrong.** Check that the solution is
+   stable when you refine the grid. Then look at the policies at the boundaries, where a
+   wrong boundary condition shows up first.
+6. **The solve is slow.** With two or more states, most of the time goes into computing and
+   factorizing the Jacobian. A better guess reduces the number of steps: solve on a coarse
+   grid first, and interpolate the solution onto the fine one. When the guess is already
+   close, pass `Δ = Inf` to solve the stationary equation directly.
 
 ## The monotonicity diagnostic
 
-As an opt-in diagnostic, `pdesolve` can check the assembled residual Jacobian for
-monotonicity violations:
+With `check_monotonicity = true`, `pdesolve` checks that the assembled scheme is monotone:
 
 ```julia
 pdesolve(pde, grid, guess; check_monotonicity = true)
 ```
 
-This checks the effective neighbor weights in the fully assembled equation, after
-endogenous policies, risk adjustments, and nonlinear terms are included. Under the
-`vt = -(...)` convention, a positive same-variable spatial off-diagonal entry usually means
-an `_up`/`_down` stencil was chosen with the wrong sign; the warning names the variable,
-the grid point, the offending neighbor, and the stencil that most likely caused it. For an
-unknown with a negative `Δ`, the wrong sign is negative; algebraic equations are not checked.
-For transformed equations or endogenous-control problems, treat it as a debugging aid rather
-than proof that the economic upwind rule is wrong. Tune with `monotonicity_tol` (default
-`1e-6`) and `monotonicity_max_warnings` (default `5`).
+The check looks at the weights on neighboring grid points in the fully assembled equation,
+after policies, risk adjustments, and nonlinear terms are included. Under the
+`vt = -(RHS - ρv)` convention, a positive derivative of one equation with respect to a
+neighboring value of the same unknown usually means that an `_up` or `_down` derivative was
+chosen with the wrong sign. The warning names the unknown, the grid point, the neighbor, and
+the derivative that most likely caused it. For an unknown with a negative `Δ`, the wrong
+sign is negative; algebraic equations are not checked.
 
-A related check runs *by default*, without any option: under the `vt = -(RHS - ρv)`
-convention the diagonal of the residual Jacobian is positive (the discount rate plus the
-outflow rates of the discretized generator), so a diagonal that is negative at **every**
-grid point is the signature of a flipped sign convention — `RHS - ρv` returned instead of
-`-(RHS - ρv)`. `pdesolve` then warns on the first iteration, since the false transient is
-unstable and the solve would otherwise just diverge. The check is skipped when `Δ = Inf`,
-where the solve is a stationary nonlinear solve and either sign is legitimate.
+Treat the diagnostic as a debugging aid. In transformed equations or in problems with
+endogenous controls, a warning does not prove that the upwind direction is wrong. The
+options `monotonicity_tol` (default `1e-6`) and `monotonicity_max_warnings` (default `5`)
+set the tolerance and the number of warnings.
+
+A related check always runs, and detects a flipped sign convention. With `vt = -(RHS - ρv)`,
+the diagonal of the residual Jacobian is positive: it is the discount rate plus the rates at
+which the state leaves the grid point. A diagonal that is negative at **every** grid point
+therefore means that the function returned `RHS - ρv`, and `pdesolve` warns on the first
+iteration. The check is skipped when `Δ = Inf`, because either sign is then valid.

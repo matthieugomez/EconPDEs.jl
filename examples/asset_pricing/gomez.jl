@@ -1,11 +1,12 @@
 # # Gomez (2025): wealth inequality and asset prices
 #
-# An asset-pricing model with a wealth-distribution state. Households and entrepreneurs differ in
-# preferences and in the risk they bear; entrepreneurs hold a leveraged position in the risky
-# asset, so shifts in the wealth distribution move the price of risk and the volatility of returns.
-# The single state ``x`` is the entrepreneurs' consumption share, and the unknown is the
-# households' wealth–consumption ratio ``p_H``. Demographics (birth, death, and entry of
-# entrepreneurs) keep the distribution stationary.
+# Gomez (2025) studies the interaction between wealth inequality and asset prices.
+# Households and entrepreneurs differ in preferences and in risk exposure: entrepreneurs
+# hold a leveraged position in the risky asset, so changes in the wealth distribution affect
+# the price of risk and the volatility of returns. The single state ``x`` is the consumption
+# share of entrepreneurs, and the unknown is the wealth–consumption ratio of households
+# ``p_H``. Demographics (births, deaths, and the entry of entrepreneurs) keep the
+# distribution stationary.
 
 # ## Defining the model
 #
@@ -14,6 +15,7 @@
 using EconPDEs, Plots
 
 Base.@kwdef struct GomezModel
+    ## Calibration in Table 2 of Gomez (2025), in annual terms
     ## utility, households
     γ::Float64 = 10.3      # households' relative risk aversion
     ψ::Float64 = 0.05      # households' elasticity of intertemporal substitution
@@ -42,30 +44,29 @@ m = GomezModel()
 
 # ## Defining the grid
 #
-# We define the grid, a `NamedTuple` keyed by the state variable ``x``, the entrepreneurs'
-# consumption share. It spans ``[0, 1]`` but is squared, concentrating points near ``x = 0`` where
-# entrepreneurs are scarce and the wealth-distribution dynamics are sharpest.
+# We define the grid, a `NamedTuple` keyed by the consumption share of entrepreneurs ``x``,
+# on ``[0, 1]``. Squaring the grid puts more points near ``x = 0``, where the solution
+# varies the most.
 
 stategrid = (; x = range(0, 1, 300) .^ 2)
 
 # ## Defining an initial guess
 #
-# We define the initial guess, a `NamedTuple` whose key is the single unknown function (`pH`, the
-# households' wealth–consumption ratio), initialized flat at one. This name — and its finite
-# differences, such as `pHx_up` — is what reappears inside the equation below.
+# We define the initial guess, a `NamedTuple` keyed by the wealth–consumption ratio of
+# households ``p_H``, equal to one everywhere. The PDE function below refers to ``p_H`` and
+# its finite differences by these names (for instance, `pHx_up`).
 
 guess = (; pH = ones(length(stategrid[:x])))
 
 # ## Defining the PDE
 #
-# We now write the function encoding the equilibrium conditions. Following the package convention,
-# it takes the current `state` (a grid point) and `u` — the local bundle holding the unknown and
-# its finite-difference derivatives there — and returns the time derivative of the unknown
-# (`pHt`).
+# We now write the equilibrium conditions as a function. It takes the current grid point
+# `state` and the bundle `u` (each unknown and its finite-difference derivatives at that
+# point), and it returns the time derivative of each unknown.
 #
-# The volatility of the state ``\sigma_x`` is endogenous, feeding back through prices, so the
-# upwind direction is picked from the drift ``\mu_x``: forward difference `pHx_up` unless the drift
-# turns negative, then backward `pHx_down`.
+# The volatility of the state ``\sigma_x`` is endogenous, because it depends on prices. The
+# derivative is upwinded on the drift ``\mu_x``: forward differences first, then backward
+# ones if the drift turns out to be negative.
 
 function (m::GomezModel)(state::NamedTuple, u::NamedTuple)
   (; γ, ψ, ρ, ρE, αE, η, δ, ϕ, πE, g, σ, λ, τ) = m
@@ -130,9 +131,8 @@ result = pdesolve(m, stategrid, guess)
 # ## The solution
 #
 # We saved the volatility of the risky return ``\sigma_R``. It differs from the fundamental
-# volatility ``\sigma`` because prices themselves move with the wealth distribution — endogenous
-# amplification — and the size of that wedge varies with the entrepreneurs' consumption share
-# ``x``.
+# volatility ``\sigma`` because prices move with the wealth distribution, and the size of
+# this difference depends on the consumption share of entrepreneurs ``x``.
 
 xs = stategrid[:x]
 plot(xs, result.saved.σR; xlabel = "entrepreneurs' consumption share x", ylabel = "return volatility σR", legend = false)

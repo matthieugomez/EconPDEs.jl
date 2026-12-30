@@ -1,11 +1,11 @@
 # Overview
 
-Each example solves a published model end to end — build the grid and the guess, write the
-PDE function, solve, plot — and explains the solution economically. They are grouped by
-field and ordered roughly from the simplest to the most involved. The table flags what each
-example adds beyond the baseline workflow — nothing, for the simplest ones.
+Each example solves a published model from beginning to end (grid, guess, PDE function,
+solution, and plot) and explains the solution economically. The examples are grouped by
+field, roughly from the simplest to the most involved. The table shows the features of the
+package used by each example beyond the basic ones.
 
-| Example | What's special |
+| Example | Features |
 |:---|:---|
 | [Neoclassical growth](examples/neoclassical_growth.md) | |
 | [Consumption–saving: two income states](examples/consumption_saving/consumption_saving_two_income.md) | borrowing constraint + Poisson switching (two unknown functions) |
@@ -15,13 +15,13 @@ example adds beyond the baseline workflow — nothing, for the simplest ones.
 | [Campbell–Cochrane: habit](examples/asset_pricing/campbell_cochrane.md) | |
 | [Wachter: rare disasters](examples/asset_pricing/wachter.md) | |
 | [Bansal–Yaron: long-run risk](examples/asset_pricing/bansal_yaron.md) | 2D |
-| [Haddad: endogenous volatility](examples/asset_pricing/haddad.md) | 2D |
-| [Tuckman–Vila: finite horizon](examples/asset_pricing/tuckman_vila.md) | time-dependent (finite horizon) |
+| [Haddad: concentrated ownership](examples/asset_pricing/haddad.md) | 2D |
+| [Tuckman–Vila: holding costs](examples/asset_pricing/tuckman_vila.md) | time-dependent (finite horizon) |
 | [Gârleanu–Panageas: heterogeneous agents](examples/asset_pricing/garleanu_panageas.md) | four unknown functions |
-| [Gârleanu–Panageas: long-run risk](examples/asset_pricing/garleanu_panageas_long_run_risk.md) | 3D + algebraic price functions (`r`, `κC`, `κM`, `κV`) |
+| [Gârleanu–Panageas with long-run risk](examples/asset_pricing/garleanu_panageas_long_run_risk.md) | 3D + algebraic price functions (`r`, `κC`, `κM`, `κV`) |
 | [He–Krishnamurthy: intermediaries](examples/asset_pricing/he_krishnamurthy.md) | |
-| [Brunnermeier–Sannikov: macro-finance](examples/asset_pricing/brunnermeier_sannikov.md) | two unknown functions + inner static root-find |
-| [Di Tella: balance-sheet risk](examples/asset_pricing/di_tella.md) | 2D + three unknown functions + algebraic equations (`is_algebraic`) |
+| [Brunnermeier–Sannikov: endogenous risk](examples/asset_pricing/brunnermeier_sannikov.md) | three unknown functions + occasionally binding constraint |
+| [Di Tella: uncertainty shocks](examples/asset_pricing/di_tella.md) | 2D + three unknown functions + algebraic equations (`is_algebraic`) |
 | [Gomez: wealth inequality](examples/asset_pricing/gomez.md) | |
 | [Leland: optimal default](examples/corporate_finance/leland.md) | variational inequality (`lower_bound`) |
 | [Bolton–Chen–Wang: financing constraint](examples/corporate_finance/bolton_chen_wang.md) | free boundary (outer solve on `bc`) |

@@ -1,12 +1,14 @@
-# # Achdou–Han–Lasry–Lions–Moll: portfolio choice with two assets
+# # Consumption–saving with a risky asset (Achdou et al., 2022)
 #
-# This extends the Achdou–Han–Lasry–Lions–Moll consumption–saving problem to a portfolio choice
-# between a riskless asset (return ``r``) and a risky asset (return ``\mu_R``, volatility
-# ``\sigma_R``). A household with total wealth ``a`` chooses consumption ``c`` and how much of its
-# wealth ``k`` to hold in the risky asset, subject to no short-selling and no leverage
-# (``0 \le k \le a - a_{\min}``). Labor income ``y`` follows the same mean-reverting diffusion.
-# Wealth evolves as ``da = \bigl(y + r a + (\mu_R - r) k - c\bigr)dt + \sigma_R k\, dW`` and the
-# value function ``v(y, a)`` solves
+# This example adds a portfolio choice to the consumption–saving problem of Achdou et al.
+# (2022). A household with wealth ``a`` chooses consumption ``c`` and the amount ``k`` to
+# hold in a risky asset (return ``\mu_R``, volatility ``\sigma_R``) rather than in a
+# riskless asset (return ``r``). It can neither sell the risky asset short nor use leverage
+# (``0 \le k \le a - a_{\min}``). Labor income ``y`` follows the same mean-reverting
+# diffusion as in the one-asset model.
+#
+# Wealth evolves as ``da = \bigl(y + r a + (\mu_R - r) k - c\bigr)dt + \sigma_R k\, dW``,
+# and the value function ``v(y, a)`` solves
 #
 # ```math
 # \rho\, v = \max_{c,\,k}\; \frac{c^{1-\gamma}}{1-\gamma}
@@ -16,11 +18,11 @@
 #   + \tfrac12 \sigma_y^2\, \partial_{yy} v.
 # ```
 #
-# The first-order conditions are ``c = (\partial_a v)^{-1/\gamma}`` for consumption and the Merton
-# rule ``k = -\tfrac{\mu_R - r}{\sigma_R^2}\,\partial_a v / \partial_{aa} v`` for the risky
-# holding, clamped to ``[0, a - a_{\min}]``. Those formulas are used only when the local value
-# derivatives make the Hamiltonian concave in the relevant control; otherwise the bounded
-# Hamiltonian is maximized directly.
+# The first-order conditions are ``c = (\partial_a v)^{-1/\gamma}`` for consumption and the
+# Merton rule ``k = -\tfrac{\mu_R - r}{\sigma_R^2}\,\partial_a v / \partial_{aa} v`` for the
+# risky asset, clamped to ``[0, a - a_{\min}]``. These formulas only apply when the
+# derivatives make the Hamiltonian concave in the control; otherwise, the code maximizes the
+# bounded Hamiltonian directly.
 
 # ## Defining the model
 #
@@ -50,9 +52,9 @@ m = AchdouHanLasryLionsMollModel_RiskyAsset()
 
 # ## Defining the grid
 #
-# We define the grid, a `NamedTuple` keyed by income ``y`` and wealth ``a``. Income spans the bulk
-# of its ergodic (normal) distribution; wealth uses a curved grid, finer near the borrowing
-# constraint, where the constraint and the risky-share tilt create most of the curvature.
+# We define the grid, a `NamedTuple` keyed by income ``y`` and wealth ``a``. Income spans
+# most of its stationary (normal) distribution. The wealth grid is finer near the borrowing
+# constraint, where the value function has most of its curvature.
 
 distribution = Normal(m.ybar, m.σy / sqrt(2 * m.κy))
 ys = collect(range(quantile(distribution, 0.001), quantile(distribution, 0.999), length = 5))
@@ -61,9 +63,10 @@ stategrid = (; y = ys, a = as)
 
 # ## Defining an initial guess
 #
-# We define the initial guess, a `NamedTuple` keyed by the unknown ``v`` — here the Merton-tail
-# value of consuming out of financial plus human wealth ``a + y/r``. These names (and the finite
-# differences of ``v``, such as `va_up`) are what reappear in the equation below.
+# We define the initial guess, a `NamedTuple` keyed by the unknown ``v``, with one value per
+# grid point. We use the value of the Merton problem with total wealth ``a + y/r``
+# (financial plus human wealth). The PDE function below refers to ``v`` and its finite
+# differences by these names (for instance, `va_up`).
 
 ## Merton consumption rate
 cshare = (m.ρ - m.r) / m.γ + m.r - (1 - m.γ) * (m.μR - m.r)^2 / (2 * m.γ^2 * m.σR^2)
@@ -71,16 +74,18 @@ guess = (; v = [cshare^(-m.γ) * (a + y / m.r)^(1 - m.γ) / (1 - m.γ) for y in 
 
 # ## Defining the PDE
 #
-# We now write the function encoding the HJB equation. Following the package convention, it
-# takes the current `state` (a grid point) and `u` (each unknown together with its
-# finite-difference derivatives there) and returns the time derivative of each unknown.
+# We now write the equation as a function. It takes the current grid point `state` and the
+# bundle `u` (each unknown and its finite-difference derivatives at that point), and it
+# returns the time derivative of each unknown.
 #
-# As in the one-asset model, income is upwinded on ``\mu_y`` and the endogenous asset drift picks
-# the forward/backward derivative that keeps its sign consistent. At each candidate we use the
-# closed-form FOCs when they are well posed and otherwise maximize the bounded local Hamiltonian.
-# The boundary branches impose the borrowing constraint at ``a_{\min}`` and a homothetic tail at
-# ``a_{\max}``. We save consumption ``c``, the risky holding ``k``, and the saving rate ``\mu_a``
-# on the grid.
+# As in the one-asset model, the derivative in income is upwinded on ``\mu_y``, and the
+# derivative in wealth is the one consistent with the sign of its own drift. For each
+# candidate, we use the first-order conditions when they apply, and otherwise maximize the
+# bounded Hamiltonian.
+#
+# The boundaries are treated separately. We impose the borrowing constraint at ``a_{\min}``,
+# and a homothetic value function at ``a_{\max}``. We save consumption ``c``, the risky
+# holding ``k``, and the drift of wealth ``\mu_a`` on the grid.
 
 function (m::AchdouHanLasryLionsMollModel_RiskyAsset)(state::NamedTuple, u::NamedTuple)
     (; κy, σy, ybar, r, μR, σR, ρ, γ, amin, amax) = m
@@ -160,8 +165,8 @@ end
 # ## Solving the model
 #
 # With the grid, guess, and equation in hand, `pdesolve` solves the stationary system. The
-# homothetic tail imposed at the top of the grid matters because the risky asset gives wealth a
-# nonzero diffusion there.
+# homothetic condition at the top of the grid matters because, with a risky asset, the
+# volatility of wealth is nonzero there.
 
 result = pdesolve(m, stategrid, guess)
 
@@ -185,9 +190,12 @@ end
 hline!(p2, [0.0]; color = :gray, linestyle = :dash, label = "")
 plot(p1, p2; layout = (1, 2), size = (800, 300))
 
-# Consumption rises with both wealth and income (left); the saving rate (right) is highest for the
-# wealth-poor and turns negative as households approach their target wealth. On the portfolio side
-# (not shown), away from the constraint the household holds roughly the Merton fraction
-# ``(\mu_R - r)/(\gamma\sigma_R^2)`` of its total wealth ``a + y/r`` in the risky asset. As a share of
-# financial wealth ``a``, this is more for poorer households: near the constraint, where they cannot
-# lever, they hold all of their wealth in the risky asset.
+# Consumption rises with both wealth and income (left). The drift of wealth (right) is
+# highest for poor households, and turns negative as households approach their target
+# wealth.
+#
+# The portfolio is not shown. Away from the constraint, the household holds roughly the
+# Merton fraction ``(\mu_R - r)/(\gamma\sigma_R^2)`` of its total wealth ``a + y/r`` in the
+# risky asset. As a share of financial wealth ``a``, this amount is larger for poorer
+# households; near the constraint, where they cannot use leverage, they hold all of their
+# wealth in the risky asset.

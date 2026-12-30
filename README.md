@@ -7,11 +7,16 @@
 
 `EconPDEs.jl` solves nonlinear ODEs and PDEs that arise in economic models, especially Hamilton-Jacobi-Bellman equations.
 
-You specify three things: (i) the state space, (ii) an initial guess for the solution, and (iii) a function that returns the PDE residual at each grid point. The package handles the rest — it builds the forward and backward finite-difference derivatives, assembles the sparse Jacobian, and solves the system by pseudo-transient Newton iteration.
+You specify three things: (i) the state space, (ii) an initial guess for the solution, and
+(iii) a function that encodes the equation at each grid point. The package builds the
+forward and backward finite-difference derivatives, assembles the sparse Jacobian, and
+solves the system by pseudo-transient Newton iteration.
 
 Use it for stationary or time-dependent HJBs on one or more state variables, with one or more value functions.
 
-`EconPDEs.jl` is robust, fast, and solves virtually all textbook continuous-time models; see the [Examples](https://www.matthieugomez.com/EconPDEs.jl/dev/examples_overview/) for a list.
+`EconPDEs.jl` is robust and fast, and it solves virtually all textbook continuous-time
+models; see the [Examples](https://www.matthieugomez.com/EconPDEs.jl/dev/examples_overview/)
+for a list.
 
 ## Installation
 
@@ -34,14 +39,14 @@ Here is a small linear equation on one state, with a mean-reverting drift:
 ```
 
 `pdesolve` finds the stationary solution by embedding the equation in a time-dependent
-problem, solved backward in time from an initial guess until the time derivative is zero.
+problem, solved backward in time from an initial guess until the time derivative is zero:
+
 ```math
-\rho v(x, t) = x + \mu(x) v_x(x, t) + v_t(x, t),
+\rho v(x, t) = x + \mu(x) v_x(x, t) + v_t(x, t).
 ```
 
+Here is how to solve this equation with the package:
 
-
-Here is how to solve this equation using this package:
 ```julia
 using EconPDEs
 
@@ -81,7 +86,8 @@ result = pdesolve(pde, grid, guess)
 #   residual_norm: 2.11e-09
 #   converged:     true (tolerance 1.49e-08)
 ```
-Note that, in encoding the pde, we used the forward difference when the drift is positive, the backward one otherwise (upwinding).
+
+The function uses the forward difference when the drift is positive and the backward difference otherwise (upwinding).
 
 The same interface extends to multiple states...
 
@@ -98,7 +104,8 @@ function pde(state, u)
 end
 ```
 
-... as well as multiple value functions (i.e., coupled PDEs). 
+... and to multiple value functions (i.e., coupled PDEs):
+
 ```julia
 grid = (; x = range(0.0, 1.0, length = 50))
 guess = (; v = zeros(length(grid.x)), w = zeros(length(grid.x)))
@@ -111,11 +118,10 @@ function pde(state, u)
 end
 ```
 
-
 ## Documentation
 
-Read the [documentation](https://www.matthieugomez.com/EconPDEs.jl/dev/) for further details. 
-The documentation also includes a gallery of runnable examples (see [`examples/`](examples) for the original scripts): 
+Read the [documentation](https://www.matthieugomez.com/EconPDEs.jl/dev/) for further details.
+It includes a gallery of runnable examples (see [`examples/`](examples) for the original scripts):
 
 - consumption-saving models, including borrowing constraints, income risk, and risky assets;
 - asset-pricing models, including habit, long-run risk, rare disasters, and intermediary finance;

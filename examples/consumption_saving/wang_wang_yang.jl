@@ -1,13 +1,15 @@
 # # Wang–Wang–Yang (2016): consumption and saving with recursive utility
 #
-# Wang, Wang, and Yang (2016) study optimal consumption and saving when labor income follows a
-# geometric Brownian motion, ``dY = \mu Y\,dt + \sigma Y\,dZ``, and the household has recursive
-# (Epstein–Zin) preferences with elasticity of intertemporal substitution ``\psi`` and risk
-# aversion ``\gamma``. Wealth accumulates as ``dX = (r X + Y - C)\,dt`` subject to a borrowing
-# limit. Because income is a GBM and preferences are homothetic, the value function is homogeneous
-# and the problem collapses to a single ODE in the wealth-to-income ratio ``w = X/Y``. Writing
-# ``p(w)`` for the scaled value function — equivalently, total wealth (financial plus human) per
-# unit of income — it solves
+# Wang et al. (2016) study optimal consumption and saving when labor income follows a
+# geometric Brownian motion, ``dY = \mu Y\,dt + \sigma Y\,dZ``, and the household has
+# recursive (Epstein–Zin) preferences with elasticity of intertemporal substitution ``\psi``
+# and risk aversion ``\gamma``. Wealth accumulates as ``dX = (r X + Y - C)\,dt``, subject to
+# a borrowing limit.
+#
+# The value function is homogeneous, because preferences are homothetic and income is a
+# geometric Brownian motion. The problem therefore reduces to a single ODE in the
+# wealth-to-income ratio ``w = X/Y``. Let ``p(w)`` denote the certainty-equivalent wealth
+# (financial plus human) per unit of income. It solves
 #
 # ```math
 # 0 = \left(\frac{(r + \psi(\rho - r))\,p'^{\,1-\psi} - \psi\rho}{\psi - 1} + \mu - \tfrac{\gamma\sigma^2}{2}\right) p
@@ -15,7 +17,7 @@
 #   + \tfrac12 \sigma^2 w^2\left(p'' - \gamma\,\frac{p'^{\,2}}{p}\right),
 # ```
 #
-# with the consumption–income ratio recovered from ``c = (r + \psi(\rho - r))\, p\, p'^{-\psi}``.
+# and the consumption–income ratio is ``c = (r + \psi(\rho - r))\, p\, p'^{-\psi}``.
 
 # ## Defining the model
 #
@@ -40,28 +42,28 @@ m = WangWangYangModel()
 
 # ## Defining the grid
 #
-# We define the grid, a `NamedTuple` keyed by the state ``w`` (the wealth-to-income ratio), running
-# from the borrowing limit to a large upper bound on a simple linear grid.
+# We define the grid, a `NamedTuple` keyed by the wealth-to-income ratio ``w``. It is
+# linear, and runs from the borrowing limit to a large upper bound.
 
 stategrid = (; w = range(m.wmin, m.wmax, length = 1001))
 
 # ## Defining an initial guess
 #
-# We define the initial guess, a `NamedTuple` keyed by the unknown function ``p`` — one value per
-# grid point. The guess ``p = 1 + w`` reflects total wealth as financial plus one unit of human
-# wealth. This name (and its finite differences, such as `pw_up`) is what reappears in the equation
-# below.
+# We define the initial guess, a `NamedTuple` keyed by the unknown ``p``, with one value per
+# grid point. The guess ``p = 1 + w`` sets human wealth to one unit of income. The PDE
+# function below refers to ``p`` and its finite differences by these names (for instance,
+# `pw_up`).
 
 guess = (; p = 1 .+ stategrid[:w])
 
 # ## Defining the PDE
 #
-# We now write the function encoding the HJB equation. Following the package convention, it
-# takes the current `state` (a grid point) and `u` (each unknown together with its
-# finite-difference derivatives there) and returns the time derivative of each unknown.
+# We now write the equation as a function. It takes the current grid point `state` and the
+# bundle `u` (each unknown and its finite-difference derivatives at that point), and it
+# returns the time derivative of each unknown.
 #
-# We upwind on the physical wealth drift ``\mu_w`` of the controlled state, falling back to
-# ``\mu_w = 0`` when the borrowing constraint binds.
+# The derivative is upwinded on the sign of ``\mu_w``, the drift of the wealth-to-income
+# ratio. The drift is set to zero when the borrowing constraint binds.
 
 function (m::WangWangYangModel)(state::NamedTuple, u::NamedTuple)
     (; μ, σ, r, ρ, γ, ψ, wmin) = m
@@ -105,22 +107,19 @@ end
 # ## Solving the model
 #
 # With the grid, guess, and equation in hand, `pdesolve` solves the stationary system. The
-# `bc` entry supplies one-sided ghost derivatives at the edges of the grid. At the borrowing
-# constraint, the PDE still uses the inward derivative when the drift points into the state
-# space, so the economically relevant ``p'(0)`` is determined by the solution; at the upper
-# edge, the condition pins the asymptotic complete-markets marginal value ``p'(w) \to 1``.
+# `bc` entry gives the derivative of ``p`` just outside the grid. At the upper end, it
+# imposes the complete-markets value ``p'(w) \to 1``. At the borrowing limit, the PDE uses
+# the derivative toward the interior when the drift is positive, so ``p'(0)`` is determined
+# by the solution rather than by `bc`.
 
 result = pdesolve(m, stategrid, guess, bc = (; pw = (1.0, 1.0)))
 
 # ## The solution
 #
-# The paper reports the baseline solution on ``w \in [0,20]``. We use a wider
-# ``w \in [0,100]`` window for the level and consumption panels, because it makes the
-# convergence toward the complete-markets benchmark visible while still showing the low-wealth
-# wedge. The derivative panel stays on ``w \in [0,20]``, where the liquidity-premium curvature
-# is concentrated.
-# We compute finite-difference slopes for ``p'(w)`` and compare the solution with the
-# complete-markets benchmarks ``p^*(w) = w + h`` and ``c^*(w) = m^* (w + h)``.
+# We plot the solution against the complete-markets benchmarks ``p^*(w) = w + h`` and
+# ``c^*(w) = m^* (w + h)``, with finite-difference slopes for ``p'(w)``. The paper reports
+# the solution on ``w \in [0,20]``. We keep this range for ``p'(w)``, but plot ``p`` and
+# ``c`` on ``w \in [0,100]`` to show the convergence toward the benchmarks.
 
 ws = stategrid[:w]
 p = result.solution.p
@@ -151,10 +150,12 @@ plot!(p3, ws[wideidx], mstar .* (ws[wideidx] .+ h); label = "complete markets", 
 plot(p1, p2, p3; layout = (1, 3), size = (900, 420),
      left_margin = 5Plots.mm, bottom_margin = 8Plots.mm)
 
-# The level ``p(0)`` is the certainty-equivalent value, in units of current income, of an
-# agent who has no liquid wealth but still receives stochastic labor income. The gap between
-# ``p(0)`` and ``p^*(0) = h`` is the welfare cost of incomplete markets and the borrowing
-# constraint. The slope ``p'(0)`` is the marginal certainty-equivalent value of one more dollar
-# of liquid wealth at the constraint; values above one are a liquidity premium. As wealth rises,
-# self-insurance becomes more effective, so ``p'(w)`` falls toward the complete-markets value one
-# and ``p(w)`` approaches the linear benchmark ``w + h``.
+# The level ``p(0)`` is the certainty-equivalent wealth, in units of current income, of an
+# agent who has no liquid wealth but still receives labor income. The gap between
+# ``p^*(0) = h`` and ``p(0)`` is the welfare cost of incomplete markets and of the borrowing
+# constraint.
+#
+# The slope ``p'(0)`` is the value of one more dollar of liquid wealth at the constraint,
+# and a value above one is a liquidity premium. As wealth rises, self-insurance becomes more
+# effective: ``p'(w)`` falls toward one, its complete-markets value, and ``p(w)`` approaches
+# ``w + h``.

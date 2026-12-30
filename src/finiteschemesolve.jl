@@ -69,8 +69,17 @@ function _sparse_fd_setup(jac_prototype, y, colorvec = nothing; force_diagonal =
     else
         length(colorvec) == size(J0c, 2) || throw(ArgumentError("`colorvec` must assign a color to each column of `jac_prototype`: got $(length(colorvec)) colors for $(size(J0c, 2)) columns"))
     end
-    fdcache = JacobianCache(y, Val(:forward), eltype(y); colorvec = colorvec, sparsity = J0c)
+    fdcache = JacobianCache(y, Val(:central), eltype(y); colorvec = colorvec, sparsity = J0c)
     return J0c, fdcache
+end
+
+# Fill `J` with the finite-difference Jacobian of `residual!`. The stencils divide `y` by the
+# grid spacing squared, so the error of a one-sided difference grows as the grid gets finer,
+# until it swamps the discount rate and Newton diverges. Central differences avoid this, but
+# only with a small step: the default step of FiniteDiff is about 400 times larger.
+function _fd_jacobian!(J, residual!, y, fdcache)
+    step = sqrt(eps(eltype(y)))
+    return finite_difference_jacobian!(J, residual!, y, fdcache; relstep = step, absstep = step)
 end
 
 # HJBVI bounds are mixed complementarity conditions. The minmax residual is zero exactly when
@@ -103,8 +112,8 @@ function _newtonstep(residual!, jac, jac_prototype, y0, alg::Symbol; maxiters, a
             # NLsolve 4 and 5 spell the `autodiff` keyword differently (a Symbol vs an
             # ADTypes backend), so the dense fallback Jacobian is built with FiniteDiff
             # here rather than through that keyword.
-            fdcache = JacobianCache(copy(y0))
-            fd_jac!(J, y) = finite_difference_jacobian!(J, residual!, y, fdcache)
+            fdcache = JacobianCache(copy(y0), Val(:central))
+            fd_jac!(J, y) = _fd_jacobian!(J, residual!, y, fdcache)
             df = OnceDifferentiable(residual!, fd_jac!, copy(y0), copy(y0),
                 zeros(eltype(y0), length(y0), length(y0)))
             result = nlsolve(df, y0; method = alg,
@@ -177,7 +186,7 @@ function implicit_timestep(G!, ypost, Δ; is_algebraic = fill(false, size(ypost)
         implicit_jac = analytic_implicit_jac!
     elseif fdcache !== nothing
         function fd_implicit_jac!(J, y)
-            finite_difference_jacobian!(J, G_helper!, y, fdcache)
+            _fd_jacobian!(J, G_helper!, y, fdcache)
             _run_monotonicity_check!(monotonicity_check, J, damping, direction)
             return J
         end
@@ -208,10 +217,10 @@ function implicit_timestep(G!, ypost, Δ; is_algebraic = fill(false, size(ypost)
                 # the check reads the Jacobian without bounds, which costs an extra
                 # differentiation: skip it once the check has nothing left to report
                 if _is_check_pending(monotonicity_check)
-                    finite_difference_jacobian!(J, G_helper!, y, fdcache)
+                    _fd_jacobian!(J, G_helper!, y, fdcache)
                     _run_monotonicity_check!(monotonicity_check, J, damping, direction)
                 end
-                finite_difference_jacobian!(J, mcp_residual!, y, fdcache)
+                _fd_jacobian!(J, mcp_residual!, y, fdcache)
                 return J
             end
             solve_jac = fd_mcp_jac!
@@ -310,19 +319,19 @@ so most users should call `pdesolve` instead. It returns the tuple `(y, residual
 * `scale = 10.0`: growth factor for the time step. After a successful step that reduces the
   residual, `Δ` is multiplied by `scale * (old residual / new residual)`, and `scale`
   compounds across consecutive improving steps. This rule uses the root mean square of the
-  residual across equations, not the largest residual that `abstol` applies to. After a failed inner solve, `Δ` is divided
-  by 10 and its regrowth is capped at half the failed `Δ`, so a `Δ` that just failed is not
-  immediately retried; the cap relaxes by `scale` with each subsequent successful step.
+  residual across equations, whereas `abstol` applies to the largest residual. After a failed
+  inner solve, `Δ` is divided by 10 and its regrowth is capped at half the failed `Δ`, so a
+  `Δ` that just failed is not immediately retried; the cap relaxes by `scale` with each
+  subsequent successful step.
 * `minΔ = 1e-9`, `maxΔ = Inf`: bounds on the time step. The solve stops when `Δ < minΔ`
   (typically a sign that the scheme is non-monotone or the initial guess is poor). For a
   vector `Δ`, the bounds — like the `TimeStep` column of the verbose output — refer to
   the smallest finite `|Δ|` entry.
-* `max_residual_growth = 10.0`: guard on accepted steps. A step whose inner solve
-  converges but whose stationary residual (root mean square across equations) exceeds
-  `max_residual_growth` times the previous one (a blowup, or a `NaN`, which counts as infinite growth) is reverted
-  and retried with a smaller `Δ` instead of accepted. The default is deliberately loose:
-  a false transient may legitimately increase the residual along the way, and rejecting
-  every worsening step can deadlock the continuation at `minΔ`.
+* `max_residual_growth = 10.0`: a step whose inner solve converges is still rejected, and
+  retried with a smaller `Δ`, if it multiplies the stationary residual (root mean square
+  across equations) by more than this factor, or if the residual is `NaN`. The default is
+  loose because the residual can rise temporarily on the way to the solution, and rejecting
+  every such step can stall the continuation at `minΔ`.
 * `inner_maxiters = 10`, `inner_abstol = min(abstol, sqrt(eps()))`, `inner_verbose = false`:
   iteration limit, tolerance, and verbosity for each implicit time step (the inner solve).
   An `inner_abstol` above `abstol` can stall the continuation before it reaches `abstol`.

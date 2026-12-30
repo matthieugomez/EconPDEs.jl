@@ -520,6 +520,12 @@ end
     # relaxing the forward-written price equation backward is diagnosed per unknown
     @test_logs (:warn, r"equation for `p`") match_mode=:any pdesolve(forward_price, grid, guess; Δ = (; v = 1.0, p = 2.0), maxiters = 1, verbose = false, warn = false)
 
+    # omitted unknowns are not algebraic, and an algebraic equation is the same as an infinite step
+    result_alg = pdesolve(forward_price, grid, guess; is_algebraic = (; p = true), verbose = false)
+    @test result_alg.converged
+    @test result_alg.solution.p == pdesolve(forward_price, grid, guess; is_algebraic = (; v = false, p = true), verbose = false).solution.p
+    @test result_alg.solution.p == pdesolve(forward_price, grid, guess; Δ = (; v = 1.0, p = Inf), verbose = false).solution.p
+
     # NamedTuple validation: unknown names and zero entries are rejected
     @test_throws ArgumentError pdesolve(forward_price, grid, guess; Δ = (; bogus = 1.0), verbose = false)
     @test_throws ArgumentError pdesolve(forward_price, grid, guess; Δ = (; v = 1.0, p = 0.0), verbose = false)
@@ -571,6 +577,23 @@ end
     grid = (; x = range(0.0, 1.0, length = 21))
     nonlinear(s, u) = (; vt = -(s.x + 0.05 * u.vxx + 0.1 * u.vx_up^2 - 0.05 * u.v))
     @test pdesolve(nonlinear, grid, (; v = zeros(21)); abstol = 1e-11, verbose = false).converged
+end
+
+@testset "Fine grids" begin
+    # HJB of Bolton, Chen, and Wang (2009). An inaccurate Jacobian makes Newton diverge as the
+    # grid gets finer
+    function investment_hjb(state, u)
+        (; w) = state
+        (; v, vw_up, vww) = u
+        i = (v / vw_up - w - 1) / 1.5
+        return (; vt = -((i - 0.1) * (v - vw_up * w) + (0.05 * w + 0.18 - i - 0.75 * i^2) * vw_up + 0.09^2 / 2 * vww - 0.06 * v))
+    end
+    for n in (100, 1_000, 5_000), alg in (:newton, NonlinearSolve.NewtonRaphson())
+        grid = (; w = range(0.0, 0.3, length = n))
+        result = pdesolve(investment_hjb, grid, (; v = collect(grid.w)); bc = (; vw = (1.6577, 1.0)), alg, verbose = false)
+        @test result.converged
+        @test result.solution.v[1] ≈ 1.1541 atol = 1e-3
+    end
 end
 
 @testset "Bounded solve" begin

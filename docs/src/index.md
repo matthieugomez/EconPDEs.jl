@@ -1,9 +1,9 @@
 # EconPDEs.jl
 
 `EconPDEs.jl` solves nonlinear ODEs and PDEs that arise in economic models, especially
-Hamilton–Jacobi–Bellman equations. You write the local equation; the package supplies the
-forward and backward finite-difference derivatives, sparse Jacobians, and pseudo-transient
-Newton iteration.
+Hamilton–Jacobi–Bellman equations. You write the equation at one grid point; the package
+builds the finite-difference derivatives and the sparse Jacobian, and solves the system by
+pseudo-transient Newton iteration.
 
 Repository: [github.com/matthieugomez/EconPDEs.jl](https://github.com/matthieugomez/EconPDEs.jl)
 
@@ -19,34 +19,32 @@ Current versions require Julia 1.10 or later.
 
 ## Where to start
 
-Start with [Getting started](getting_started.md), which solves a first model end to end.
-[Writing the PDE function](pde_function.md) is the reference for the package's naming
-conventions and the upwinding patterns used in most models.
-[Boundary conditions](boundary_conditions.md),
-[Time-dependent problems](time_dependent.md), and
-[Solver and troubleshooting](solver.md) cover what usually matters after the first model
-works. The [`pdesolve`](api.md) reference lists every solver option.
+Start with [Getting started](getting_started.md), which solves a first model from beginning
+to end. [Writing the PDE function](pde_function.md) is the reference for the naming
+conventions and for the upwinding patterns used in most models.
+[Boundary conditions](boundary_conditions.md), [Time-dependent problems](time_dependent.md),
+and [Solver and troubleshooting](solver.md) cover the questions that usually come up after
+the first model works. The [`pdesolve`](api.md) reference lists every solver option.
 
 The **Examples** in the sidebar each solve a model, plot the solution, and explain what it
-means economically. The [overview](examples_overview.md) lists them all, flagging what each
-demonstrates beyond the baseline workflow. Start with
-[Neoclassical growth](examples/neoclassical_growth.md). The
-[InfinitesimalGenerators](infinitesimal_generators.md) page explains when to combine
-EconPDEs with `InfinitesimalGenerators.jl` for stationary distributions or lower-level
-finite-difference residuals.
+means economically. The [overview](examples_overview.md) lists them, with the features of
+the package used by each one. The simplest is
+[Neoclassical growth](examples/neoclassical_growth.md).
+
+The page on [InfinitesimalGenerators](infinitesimal_generators.md) explains how to combine
+EconPDEs with `InfinitesimalGenerators.jl`, to compute stationary distributions or to write
+the finite-difference scheme yourself.
 
 ## Why EconPDEs
 
-Julia already has good PDE packages. `EconPDEs.jl` has a narrower goal: solve the
-continuous-time HJBs that come up in economic models.
+Julia already has good PDE packages. `EconPDEs.jl` has a narrower goal: to solve the
+continuous-time HJB equations that come up in economic models.
 
-These equations have a structure that is easy to lose in a generic PDE interface. The
-state drift and volatility are often chosen by the agent, so the differential operator
-depends on the current guess for the value function. At the same time, the equation is
-strongly forward-looking: today's value depends on future values, future policies, and the
-way the state distribution moves under those policies.
+These equations are not easy to write in a generic PDE interface. The drift and volatility of
+the state are often chosen by the agent, so the differential operator itself depends on the
+unknown value function.
 
-`EconPDEs.jl` keeps that feedback loop explicit. You write the local economic equation,
-including the policy rules and the implied drift or volatility. The package then builds the
-finite-difference derivatives, boundary treatment, sparse Jacobian, and nonlinear solve
-needed to turn that equation into a stationary or time-dependent solution.
+With `EconPDEs.jl`, you write the equation at one grid point, including the policy rules and
+the drift and volatility they imply. The package takes care of the derivatives, the
+boundaries, the Jacobian, and the nonlinear solve, for stationary and time-dependent
+problems.

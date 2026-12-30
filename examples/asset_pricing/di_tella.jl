@@ -1,12 +1,14 @@
 # # Di Tella (2017): uncertainty shocks and balance-sheet recessions
 #
-# A two-state general-equilibrium model with a financial sector. Experts and households have
-# recursive preferences and an agency friction (moral hazard) forces experts to bear idiosyncratic
-# risk. There are **two** states: the experts' wealth share ``x`` and a stochastic idiosyncratic
-# risk state ``\nu`` — the uncertainty shock. Three functions are solved jointly: transformed
-# value/consumption objects ``p_A, p_B`` for experts and households, and the capital price
-# ``p``, which is pinned down by an algebraic market-clearing constraint (`is_algebraic`) rather
-# than by its own time derivative.
+# Di Tella (2017) studies how uncertainty shocks affect the balance sheets of the financial
+# sector. Experts and households have recursive preferences, and moral hazard forces experts
+# to bear idiosyncratic risk. There are **two** states: the wealth share of experts ``x``,
+# and the level of idiosyncratic risk ``\nu``, which is hit by uncertainty shocks.
+#
+# Three functions are solved jointly: ``p_A`` and ``p_B``, which are the wealth–consumption
+# ratios of experts and households, and the price of capital ``p``. The price has no time
+# derivative in the system: it is given by market clearing, an algebraic equation
+# (`is_algebraic`).
 
 # ## Defining the model
 #
@@ -36,19 +38,20 @@ Base.@kwdef struct DiTellaModel
   σνbar::Float64 = -0.17  # volatility loading of the ν process
 end
 
-# The parameter values use the paper's reported calibration. The investment technology is
-# ``i(g)=A(g+\delta)^2+B(g+\delta)`` with ``\delta=0.05``; the default ``A`` and implied ``B``
-# make the solved benchmark point near ``x=0.10,\nu=0.25`` reproduce the paper's
-# growth/investment targets, ``g \simeq 0.02`` and ``i \simeq 0.20``. We solve at these defaults:
+# The parameters are those of the paper. The investment technology is
+# ``i(g)=A(g+\delta)^2+B(g+\delta)`` with ``\delta=0.05``. The values of ``A`` and ``B`` are
+# such that, near ``x=0.10`` and ``\nu=0.25``, the solution matches the paper's targets for
+# growth, ``g \simeq 0.02``, and investment, ``i \simeq 0.20``. We solve the model at these
+# parameters:
 
 m = DiTellaModel()
 
 # ## Defining the grid
 #
-# We define the grid, a `NamedTuple` keyed by the two state variables ``x`` (the experts' wealth
-# share) and ``\nu`` (the idiosyncratic risk state), built by a helper. The ``\nu`` range matches
-# the horizontal range in Di Tella's Figure 1, and the grid explicitly includes the slices shown
-# there: ``x=0.05,0.10,0.20`` and ``\nu=0.10,0.25,0.60``.
+# We define the grid, a `NamedTuple` keyed by the wealth share of experts ``x`` and
+# idiosyncratic risk ``\nu``. The range of ``\nu`` is that of Figure 1 in Di Tella (2017),
+# and the grid includes the values shown there: ``x=0.05,0.10,0.20`` and
+# ``\nu=0.10,0.25,0.60``.
 
 function initialize_stategrid(m::DiTellaModel; xn = 30, νn = 30)
   xs = sort(unique(vcat(collect(range(0.01, 0.99, length = xn)), [0.05, 0.10, 0.20])))
@@ -58,11 +61,11 @@ end
 
 # ## Defining an initial guess
 #
-# We define the initial guess, a flat `NamedTuple` whose keys are the unknown functions
-# (`pA, pB, p`), one starting value per grid point. The transformed objects `pA` and `pB` are
-# convenient because `1 / pA` and `1 / pB` are the two agents' consumption rates, and Di Tella's
-# relative investment opportunity measure is ``Q = (p_A/p_B)^{1/(\psi-1)}``. These names — and
-# their finite differences, e.g. `pAx_up` — are what reappear inside the equation below.
+# We define the initial guess, a `NamedTuple` keyed by the three unknowns ``p_A``, ``p_B``,
+# and ``p``, each constant over the grid. The consumption rates of the two agents are
+# `1 / pA` and `1 / pB`, and the measure of relative investment opportunities in Di Tella
+# (2017) is ``Q = (p_A/p_B)^{1/(\psi-1)}``. The PDE function below refers to the unknowns
+# and their finite differences by these names (for instance, `pAx_up`).
 
 function initialize_guess(m::DiTellaModel, stategrid)
   xn = length(stategrid[:x])
@@ -70,21 +73,19 @@ function initialize_guess(m::DiTellaModel, stategrid)
   (; pA = ones(xn, νn), pB = ones(xn, νn), p = ones(xn, νn))
 end
 
-# We build the grid and the guess at the default calibration:
+# We build the grid and the guess at these parameters:
 
 stategrid = initialize_stategrid(m)
 guess = initialize_guess(m, stategrid)
 
 # ## Defining the PDE
 #
-# We now write the function encoding the equilibrium conditions. Following the package convention,
-# it takes the current `state` (a grid point) and `u` — the local bundle holding each unknown and
-# its finite-difference derivatives there — and returns the time derivative of each unknown
-# (`pAt, pBt, pt`).
+# We now write the equilibrium conditions as a function. It takes the current grid point
+# `state` and the bundle `u` (each unknown and its finite-difference derivatives at that
+# point), and it returns the time derivative of each unknown.
 #
-# With two states, both first derivatives and the cross derivative are upwinded — the first
-# derivatives on the sign of their drifts, the cross term on the sign of the ``x``–``\nu``
-# covariance.
+# The first derivatives are upwinded on the sign of the two drifts, and the cross derivative
+# on the sign of the covariance between ``x`` and ``\nu``.
 
 function (m::DiTellaModel)(state::NamedTuple, u::NamedTuple)
   (; γ, ψ, ρ, τ, A, δ, B, σ, ϕ, νbar, κν, σνbar) = m
@@ -148,20 +149,21 @@ end
 
 # ## Solving the model
 #
-# `pdesolve` solves the stationary system; `p` enters as an algebraic (constraint) variable rather
-# than through its own time derivative:
+# `pdesolve` solves the stationary system, with `p` marked as algebraic:
 
-result = pdesolve(m, stategrid, guess; is_algebraic = (; pA = false, pB = false, p = true))
+result = pdesolve(m, stategrid, guess; is_algebraic = (; p = true))
 
 # ## The solution
 #
-# We reproduce the three panels in Di Tella's Figure 1: the capital price ``p``, the volatility
-# of experts' wealth share ``\sigma_x``, and relative investment opportunities ``Q``. Each object
-# is plotted both as a function of uncertainty ``\nu`` at fixed balance sheets and as a function
-# of experts' wealth share ``x`` at fixed uncertainty. The key Di Tella mechanism is that an
-# uncertainty shock raises the idiosyncratic risk experts must retain. When experts' balance
-# sheets are weak (low ``x``), their risk-bearing capacity is low, so the same increase in
-# ``\nu`` produces a larger fall in the capital price and a larger balance-sheet response.
+# We reproduce the three panels of Figure 1 in Di Tella (2017): the price of capital ``p``,
+# the volatility of the wealth share of experts ``\sigma_x``, and relative investment
+# opportunities ``Q``. Each one is plotted against uncertainty ``\nu`` for given wealth
+# shares, and against the wealth share ``x`` for given levels of uncertainty.
+#
+# An uncertainty shock raises the idiosyncratic risk borne by experts, which lowers the
+# price of capital. The fall is larger when experts have little wealth: between
+# ``\nu = 0.10`` and ``\nu = 0.60``, the price falls by about 8% at ``x = 0.05``, against 6%
+# at ``x = 0.20``.
 
 xs = stategrid[:x]
 νs = stategrid[:ν]

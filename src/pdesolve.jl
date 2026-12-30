@@ -47,7 +47,9 @@ state grid with any positive number of state variables.
   pairs default to reflecting boundaries (zero first derivative at the boundary). Both
   entries are `∂v/∂state` oriented in the increasing-state direction.
 * `is_algebraic`: a `NamedTuple` (or `OrderedDict`) of `Bool`s marking equations that are
-  algebraic (no time derivative) rather than PDEs. Defaults to all `false`.
+  algebraic (no time derivative) rather than PDEs, e.g. `is_algebraic = (; p = true)`.
+  Omitted unknowns default to `false`. In a stationary problem, marking an equation as
+  algebraic is equivalent to setting `Δ = Inf` for that unknown.
 * `lower_bound`, `upper_bound`: lower/upper bounds on the unknowns for HJB variational
   inequalities (optimal stopping), solved as a mixed complementarity problem. Pass either
   arrays in the same order as the unknowns or a `NamedTuple`/`OrderedDict` with the same
@@ -61,15 +63,13 @@ state grid with any positive number of state variables.
 * `Δ`: initial pseudo-transient time step for stationary problems. Defaults to `1.0`;
   pass `Δ = Inf` to solve the stationary residual in one nonlinear solve, with no
   continuation. May also be a `NamedTuple`/`OrderedDict` giving one step per unknown
-  (scalars or grid-sized arrays; omitted unknowns default to `1.0`). The sign of an entry
-  sets the direction of that unknown's false transient: positive marches its equation
-  backward in time (the value-function convention `vt = -(RHS - ρv)`), negative forward —
-  so a market-clearing equation written in its natural tâtonnement direction
-  (`rt = r_implied - r`) relaxes toward equilibrium with a negative step, e.g.
-  `Δ = (; v = 1.0, r = -1.0)`. `±Inf` entries disable damping for that unknown. The
-  entries fix a relative profile; the continuation scales all of them by one common
-  adaptive factor. Not accepted when a time grid `τs` is supplied; then the spacing of
-  `τs` is the time step.
+  (scalars or grid-sized arrays; omitted unknowns default to `1.0`). For instance, with a
+  market-clearing equation `rt = r - r_implied`, `Δ = (; v = 100.0, r = 1.0)` lets the
+  value function adjust faster than the interest rate. An equation written with the
+  opposite sign (`rt = r_implied - r`) needs a negative step. `±Inf` entries disable
+  damping for that unknown. The entries fix a relative profile; the continuation scales
+  all of them by one common adaptive factor. Not accepted when a time grid `τs` is
+  supplied; then the spacing of `τs` is the time step.
 * `verbose`: print a one-line problem summary, convergence progress, and a final
   convergence summary. Defaults to `true`. With `verbose = false` a successful solve
   prints nothing — convergence failures are still reported with `@warn` — so `pdesolve`
@@ -352,9 +352,11 @@ function _fill_is_algebraic(is_algebraic, guess, S)
     # Defaults to all-false, one Bool per grid point, with the same names/order as `guess`.
     is_algebraic === nothing && return map(_ -> fill(false, S), guess)
     ia = _asnamedtuple(is_algebraic)
-    issetequal(keys(ia), keys(guess)) || throw(ArgumentError("`is_algebraic` must have the same names as the initial guess: got $(collect(keys(ia))), expected $(collect(keys(guess)))"))
-    # reorder to match the guess, so the flags line up with the right unknowns
-    NamedTuple{keys(guess)}(map(n -> _algebraic_array(ia[n], S, n), keys(guess)))
+    extra = setdiff(keys(ia), keys(guess))
+    isempty(extra) || throw(ArgumentError("`is_algebraic` contains names that are not in the initial guess: $(collect(extra)); valid names are $(collect(keys(guess)))"))
+    # follow the order of the guess, so the flags line up with the right unknowns; omitted
+    # unknowns are not algebraic
+    NamedTuple{keys(guess)}(map(n -> _algebraic_array(get(ia, n, false), S, n), keys(guess)))
 end
 
 function _algebraic_array(value, S, name)

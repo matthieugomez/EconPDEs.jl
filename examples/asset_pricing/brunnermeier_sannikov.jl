@@ -150,15 +150,19 @@ result = pdesolve(m, stategrid, guess)
 #   The stationary solution, where `qt = 0`, is the same.
 # * **Write the two regions as one equation.** With the minimum above, ``q`` also adjusts
 #   gradually when a grid point moves from one region to the other. Solving for ``\Psi``
-#   with an `upper_bound` of one is less reliable.
+#   with an `upper_bound` of one is less reliable. The likely reason is that the time step
+#   does not apply where the bound binds: ``\Psi`` can jump to one in a single step, and the
+#   end of the crisis region jumps with it.
 # * **Compare volatilities rather than risk premia.** The premium
 #   ``(\kappa_E - \kappa_H)(\sigma + \sigma_q)`` is the same for ``\sigma + \sigma_q`` and
 #   its opposite. The condition on premia therefore also has spurious solutions, in which
 #   ``q`` jumps and the return volatility is negative, and the solver often converges to
 #   them.
-# * **Use the backward difference of ``q`` in ``\sigma_q``.** The condition determines ``q``
-#   at each grid point from its value at lower ``x``. The solver fails with the forward
-#   difference.
+# * **Use the backward difference of ``q`` in ``\sigma_q``.** This is upwinding. In the
+#   crisis region, a steeper ``q`` raises ``\sigma_q``, which raises `qt`. The slope of
+#   ``q`` therefore enters the equation like a negative drift, which requires the backward
+#   difference. With the forward difference, the coefficient on ``q`` at the grid point has
+#   the wrong sign, so the iteration is unstable and the solver fails.
 #
 # The choice of ``q`` rather than ``\Psi`` as the third unknown matters less: with the same
 # equation and the same starting point, both converge in a similar number of steps. We use

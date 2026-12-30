@@ -186,11 +186,11 @@ market-clearing conditions as equations:
 ```
 
 Market clearing can then hold exactly at every step (`is_algebraic`), or prices can adjust
-gradually, which helps when they feed back strongly into values. For a gradual adjustment, give one
-time step per unknown, large for the value functions and small for the prices, e.g.
-`Δ = (; v = 100.0, r = -1.0)`. Each step then solves for the values almost exactly at the current
-prices, while the prices move only part of the way. A negative step solves an equation forward in
-time, as required by an equation written as `rt = r_implied - r`.
+gradually, which helps when they feed back strongly into values. For a gradual adjustment, write the
+price equation as `rt = r - r_implied`, and give one time step per unknown, large for the value
+functions and small for the prices, e.g. `Δ = (; v = 100.0, r = 1.0)`. Each step then solves for the
+values almost exactly at the current prices, while the prices move only part of the way toward their
+implied values.
 
 Two examples use this method:
 [Gârleanu–Panageas with long-run risk](examples/asset_pricing/garleanu_panageas_long_run_risk.md),

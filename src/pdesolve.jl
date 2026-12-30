@@ -61,15 +61,13 @@ state grid with any positive number of state variables.
 * `Δ`: initial pseudo-transient time step for stationary problems. Defaults to `1.0`;
   pass `Δ = Inf` to solve the stationary residual in one nonlinear solve, with no
   continuation. May also be a `NamedTuple`/`OrderedDict` giving one step per unknown
-  (scalars or grid-sized arrays; omitted unknowns default to `1.0`). The sign of an entry
-  sets the direction of that unknown's false transient: positive marches its equation
-  backward in time (the value-function convention `vt = -(RHS - ρv)`), negative forward —
-  so a market-clearing equation written in its natural tâtonnement direction
-  (`rt = r_implied - r`) relaxes toward equilibrium with a negative step, e.g.
-  `Δ = (; v = 1.0, r = -1.0)`. `±Inf` entries disable damping for that unknown. The
-  entries fix a relative profile; the continuation scales all of them by one common
-  adaptive factor. Not accepted when a time grid `τs` is supplied; then the spacing of
-  `τs` is the time step.
+  (scalars or grid-sized arrays; omitted unknowns default to `1.0`). For instance, with a
+  market-clearing equation `rt = r - r_implied`, `Δ = (; v = 100.0, r = 1.0)` lets the
+  value function adjust faster than the interest rate. An equation written with the
+  opposite sign (`rt = r_implied - r`) needs a negative step. `±Inf` entries disable
+  damping for that unknown. The entries fix a relative profile; the continuation scales
+  all of them by one common adaptive factor. Not accepted when a time grid `τs` is
+  supplied; then the spacing of `τs` is the time step.
 * `verbose`: print a one-line problem summary, convergence progress, and a final
   convergence summary. Defaults to `true`. With `verbose = false` a successful solve
   prints nothing — convergence failures are still reported with `@warn` — so `pdesolve`

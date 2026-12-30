@@ -205,16 +205,11 @@ function (model::GarleanuPanageasLongRunRiskModel)(state::NamedTuple, u::NamedTu
                 δ * ((νA / pA + (1 - νA) / pB) * human_capital - 1)) /
                 (ψA * x + ψB * (1 - x))
 
-    ## The market-clearing equations are written in their natural forward (tâtonnement)
-    ## direction: the residual is positive when the implied price exceeds the current
-    ## guess, so the price converges by marching *forward* in pseudo-time. The valuation
-    ## equations above are backward equations instead (hence their leading minus). The
-    ## signed `Δ` passed to `pdesolve` below encodes this per unknown: negative time
-    ## steps for the price functions, positive for the valuation functions.
-    rt = r_implied - r
-    κCt = κC_implied - κC
-    κMt = κM_implied - κM
-    κVt = κV_implied - κV
+    ## Each price must equal the value implied by market clearing
+    rt = r - r_implied
+    κCt = κC - κC_implied
+    κMt = κM - κM_implied
+    κVt = κV - κV_implied
 
     return (; pAt, pBt, ϕ1t, ϕ2t, rt, κCt, κMt, κVt), (; κ = sqrt(κ2))
 end
@@ -262,19 +257,14 @@ guess = initialize_guess(m, stategrid)
 
 # ## Solving the model
 #
-# The eight equations are of two types. The four valuation equations are solved *backward*
-# in time, the usual convention of the package, hence the minus sign in `pAt`, `pBt`, `ϕ1t`,
-# and `ϕ2t`. The four market-clearing equations are written as `rt = r_implied - r`: the
-# price adjusts *forward* toward the value implied by market clearing (a *tâtonnement*).
-#
-# We therefore give `pdesolve` one time step `Δ` per unknown. The sign of each entry sets
-# the direction, positive for backward and negative for forward, and its magnitude sets the
-# relative speed. The magnitudes reflect two facts:
+# The four market-clearing equations are written as `rt = r - r_implied`, so each time step
+# moves the price toward the value implied by market clearing. We give `pdesolve` one time
+# step `Δ` per unknown, which sets how fast each one adjusts, for two reasons:
 #
 # * Prices must adjust gradually. The prices of risk affect the volatility of the
 #   consumption share, which affects the volatility of the valuation ratios, which in turn
 #   affects the prices of risk. This feedback is strong because type-B agents are very risk
-#   averse, so an immediate adjustment overshoots. With `Δ = -1`, each price moves halfway
+#   averse, so an immediate adjustment overshoots. With `Δ = 1`, each price moves halfway
 #   toward its implied value at every step.
 # * Values can adjust much faster. Given prices, the valuation equations are well behaved,
 #   so their time step is 100 times larger. Each step then solves them almost exactly at the
@@ -292,13 +282,13 @@ guess = initialize_guess(m, stategrid)
 # 2. **Newton's method** (`Δ = Inf`), starting from the result of the first stage. This
 #    stage converges in a few iterations.
 #
-# The exact time steps matter little: value steps from 10 to 1000, price steps from -0.1 to
-# -10, and caps from 1 to 10 all converge, on grids from 10×5×5 to 100×5×5. The tolerance of
+# The exact time steps matter little: value steps from 10 to 1000, price steps from 0.1 to
+# 10, and caps from 1 to 10 all converge, on grids from 10×5×5 to 100×5×5. The tolerance of
 # the first stage matters more: with a much looser one (say, 1e-2), the second stage
 # diverges.
 
 Δprofile = (; pA = 100.0, pB = 100.0, ϕ1 = 100.0, ϕ2 = 100.0,
-            r = -1.0, κC = -1.0, κM = -1.0, κV = -1.0)
+            r = 1.0, κC = 1.0, κM = 1.0, κV = 1.0)
 
 ## stage 1: gradual adjustment of prices
 stage1 = pdesolve(m, stategrid, guess; Δ = Δprofile, maxΔ = 3.0,

@@ -31,7 +31,8 @@ All notable changes to EconPDEs.jl are documented here. The format is based on
 - Simplify and shorten the manual, the README, and the text of the examples. Correct the claim
   that the balance sheets of experts respond more to uncertainty when they are weak (Di Tella).
 - Explain in the manual how to give values a large time step and prices a small one, which the
-  Brunnermeier–Sannikov example now does.
+  Brunnermeier–Sannikov example now does. Write market-clearing equations with the same sign as
+  value functions (`rt = r - r_implied`), so that all time steps are positive.
 
 ### Tests
 
